@@ -62,8 +62,7 @@ def text_of(res):
     c = msg.get('content')
     if isinstance(c, list): c = ''.join(p.get('text', '') for p in c if isinstance(p, dict))
     if isinstance(c, str) and c.strip(): return c, ch[0].get('finish_reason')
-    # 有些思考模型把答案留在 reasoning 欄位；若其中含 JSON 也可使用
-    for k in ('reasoning_content', 'reasoning'):
+    for k in ('reasoning_content', 'reasoning'):                       # 有些思考模型把答案留在 reasoning 欄位
         rc = msg.get(k)
         if isinstance(rc, str) and re.search(r'[{\[]', rc): return rc, ch[0].get('finish_reason')
     return None, ch[0].get('finish_reason')
@@ -150,14 +149,40 @@ def parse_header(raw):
         raise ValueError(f'AI 回傳的表頭無法辨識：{raw}')
     return hdr
 
+# ---------- 對應與原因記錄 ----------
+last_issues = {}   # 最近一次 read_rows 中，無法使用的車次及原因（供報告使用）
+
+def map_row_why(header, vals):
+    """同 map_row，但無法使用時回傳原因：(12 格或 None, 原因)"""
+    if not isinstance(vals, list): return None, f'回傳格式不是陣列：{str(vals)[:30]}'
+    if len(vals) != len(header): return None, f'回傳 {len(vals)} 欄，應為 {len(header)} 欄'
+    out = [None] * len(ST)
+    for h, v in zip(header, vals):
+        if h is None: continue
+        try: out[ST.index(h)] = norm_time(v)
+        except ValueError: return None, f'無法辨識的時間「{str(v)[:20]}」'
+    if sum(1 for x in out if x) < 2: return None, '讀到的時間少於 2 個'
+    return out, ''
+
+def _collect(header, rows, nos):
+    """依表頭對應各車次；無法使用者記入 last_issues"""
+    out = {}
+    got = {str(k).strip(): v for k, v in rows.items()} if isinstance(rows, dict) else {}
+    for no in nos:
+        if no not in got: last_issues[no] = 'AI 回覆中沒有此車次'; continue
+        t, why = map_row_why(header, got[no])
+        if t: out[no] = t
+        else: last_issues[no] = why
+    return out
+
 # ---------- 表格影像 ----------
 def _row_box(row):
     cells = [c for c in row.cells if c]
     return (min(c[0] for c in cells), min(c[1] for c in cells), max(c[2] for c in cells), max(c[3] for c in cells))
 
 def table_images(pdf_bytes, resolution=200, max_w=1600):
-    """每個表格：整張影像（供整表擷取）＋表頭／各車次列的位置（供抽樣驗算時只裁出需要的列）。
-    表頭車站順序由 PDF 文字層取得，不再請 AI 判讀表頭。"""
+    """每個表格：整張影像（供整表擷取）＋表頭／各車次列的位置（供驗算時只裁出需要的列）。
+    表頭車站順序由 PDF 文字層取得，不請 AI 判讀表頭。"""
     out = []
     with pdfplumber.open(io.BytesIO(pdf_bytes)) as p:
         for pg in p.pages:
@@ -180,8 +205,7 @@ def table_images(pdf_bytes, resolution=200, max_w=1600):
                 boxes = {no: px(_row_box(tb.rows[i])) for no, i in rowpos.items()}
                 head_box = None
                 if hdr_i is not None:
-                    first_train = min(rowpos.values())
-                    end = max(hdr_i, first_train - 1)
+                    end = max(hdr_i, min(rowpos.values()) - 1)
                     head_box = (0, 0, full.width, px(_row_box(tb.rows[end]))[3])
                 im = full
                 if im.width > max_w: im = im.resize((max_w, int(im.height * max_w / im.width)))
@@ -208,8 +232,15 @@ RULE = ('請完全依照圖片上由左到右的欄位順序作答，不要重�
         '只輸出一個 JSON 物件，不要任何說明文字。')
 
 def read_rows(img, nos):
-    """請 AI 讀指定車次；回傳 {車次: [固定車站順序 12 格]}"""
-    nos = {n for n in nos if n in img.get('boxes', {})} if img.get('boxes') else set(nos)
+    """請 AI 讀指定車次；回傳 {車次: [固定車站順序 12 格]}；無法使用的車次及原因寫入 last_issues"""
+    last_issues.clear()
+    if img is None:
+        for n in nos: last_issues[n] = '找不到此車次所在的表格'
+        return {}
+    if img.get('boxes'):
+        for n in set(nos) - set(img['boxes']): last_issues[n] = '文字層找不到此車次的列位置'
+        nos = {n for n in nos if n in img['boxes']}
+    else: nos = set(nos)
     if not nos: return {}
     hdr = img.get('hdr')
     if hdr and img.get('boxes'):
@@ -221,13 +252,13 @@ def read_rows(img, nos):
                   '\n只輸出一個 JSON 物件，不要任何說明文字。格式：{"5136":["14:45",null,...]}')
         data = parse_json(chat(prompt, _strip_png(img, nos), max_tokens=1500))
         rows = data.get('rows', data) if isinstance(data, dict) else {}
-        return {str(k): map_row(hdr, v) for k, v in rows.items() if str(k) in nos}
+        return _collect(hdr, rows, nos)
     # 文字層找不到表頭時，退回請 AI 一併讀表頭
     prompt = (f'這是台灣高鐵時刻表的一部分。請讀出下列車次的各站時間：{"、".join(sorted(nos))}。\n' + RULE +
               '\n格式：{"header":["左營","台南",...],"rows":{"5136":["14:45",null,...]}}')
     data = parse_json(chat(prompt, img['png'], max_tokens=1500))
     h = parse_header(data.get('header'))
-    return {str(k): map_row(h, v) for k, v in (data.get('rows') or {}).items() if str(k) in nos}
+    return _collect(h, data.get('rows') or {}, nos)
 
 def extract_all(img):
     """解析失敗時，請 AI 整張表重新擷取；表格過長時分上下兩半"""
