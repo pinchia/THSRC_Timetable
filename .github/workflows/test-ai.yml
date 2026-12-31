@@ -22,4 +22,8 @@ jobs:
         env:
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
-        run: ../.venv/bin/python tools/test_ai.py
+          CF_AI_MODEL: ${{ vars.CF_AI_MODEL }}
+          AI_MAX_CALLS: ${{ vars.AI_MAX_CALLS }}
+        run: |
+          echo "AI 設定：model=${CF_AI_MODEL:-<未設定>} max_calls=${AI_MAX_CALLS:-<未設定>}"
+          ../.venv/bin/python tools/test_ai.py
