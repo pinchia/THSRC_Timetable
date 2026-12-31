@@ -1,0 +1,26 @@
+name: 更新高鐵時刻表
+on:
+  schedule:
+    - cron: '0 22 * * *'   # UTC 22:00 = 台灣時間 06:00（GitHub 排程可能延遲數分鐘至數十分鐘）
+  workflow_dispatch:        # 可在 GitHub Actions 頁面手動執行
+permissions:
+  contents: write
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pdfplumber
+      - run: python tools/update.py
+      - name: 提交變更（觸發 Cloudflare Pages 自動部署）
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add hsr-site/timetables.json hsr-site/status.json
+          git diff --cached --quiet || git commit -m "自動更新時刻表 $(TZ=Asia/Taipei date '+%Y-%m-%d %H:%M')"
+          git push
+      - name: 更新失敗時讓工作顯示失敗（GitHub 會寄通知信）
+        run: python -c "import json,sys; s=json.load(open('hsr-site/status.json',encoding='utf-8')); sys.exit(0 if s.get('ok') else 1)"
