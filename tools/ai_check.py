@@ -151,18 +151,56 @@ def parse_header(raw):
     return hdr
 
 # ---------- 表格影像 ----------
-def table_images(pdf_bytes, resolution=150, max_w=1600):
+def _row_box(row):
+    cells = [c for c in row.cells if c]
+    return (min(c[0] for c in cells), min(c[1] for c in cells), max(c[2] for c in cells), max(c[3] for c in cells))
+
+def table_images(pdf_bytes, resolution=200, max_w=1600):
+    """每個表格：整張影像（供整表擷取）＋表頭／各車次列的位置（供抽樣驗算時只裁出需要的列）。
+    表頭車站順序由 PDF 文字層取得，不再請 AI 判讀表頭。"""
     out = []
     with pdfplumber.open(io.BytesIO(pdf_bytes)) as p:
         for pg in p.pages:
             for tb in pg.find_tables():
-                nos = {clean(r[0]) for r in tb.extract() if r and re.fullmatch(r'\d{3,4}', clean(r[0]))}
+                data = tb.extract()
+                nos, rowpos, hdr, hdr_i = set(), {}, None, None
+                for i, r in enumerate(data):
+                    c0 = clean(r[0]) if r else ''
+                    if re.fullmatch(r'\d{3,4}', c0):
+                        nos.add(c0); rowpos.setdefault(c0, i)
+                    elif hdr is None and r:
+                        cand = [to_station(clean(c)) if c else None for c in r]
+                        got = [x for x in cand if x]
+                        if len(got) >= 8 and len(set(got)) == len(got): hdr, hdr_i = got, i
                 if not nos: continue
-                im = pg.crop(tb.bbox).to_image(resolution=resolution).original
+                x0, top, x1, bot = tb.bbox
+                full = pg.crop(tb.bbox).to_image(resolution=resolution).original
+                sc = full.width / (x1 - x0)
+                px = lambda b: (0, max(0, int((b[1] - top) * sc) - 2), full.width, min(full.height, int((b[3] - top) * sc) + 2))
+                boxes = {no: px(_row_box(tb.rows[i])) for no, i in rowpos.items()}
+                head_box = None
+                if hdr_i is not None:
+                    first_train = min(rowpos.values())
+                    end = max(hdr_i, first_train - 1)
+                    head_box = (0, 0, full.width, px(_row_box(tb.rows[end]))[3])
+                im = full
                 if im.width > max_w: im = im.resize((max_w, int(im.height * max_w / im.width)))
                 buf = io.BytesIO(); im.save(buf, 'PNG')
-                out.append({'png': buf.getvalue(), 'nos': nos, 'height': im.height, 'img': im})
+                out.append({'png': buf.getvalue(), 'nos': nos, 'height': im.height, 'img': im,
+                            'full': full, 'hdr': hdr, 'head_box': head_box, 'boxes': boxes})
     return out
+
+def _strip_png(img, nos, max_w=1600):
+    """只裁出表頭與指定車次列，上下拼成一張小圖（字較大、干擾較少）"""
+    from PIL import Image
+    full = img['full']
+    parts = ([full.crop(img['head_box'])] if img.get('head_box') else []) + \
+            [full.crop(img['boxes'][n]) for n in sorted(nos, key=lambda n: img['boxes'][n][1])]
+    h = sum(x.height for x in parts) + 6 * (len(parts) - 1)
+    canvas = Image.new('RGB', (full.width, h), 'white'); y = 0
+    for x in parts: canvas.paste(x, (0, y)); y += x.height + 6
+    if canvas.width > max_w: canvas = canvas.resize((max_w, int(canvas.height * max_w / canvas.width)))
+    buf = io.BytesIO(); canvas.save(buf, 'PNG'); return buf.getvalue()
 
 RULE = ('請完全依照圖片上由左到右的欄位順序作答，不要重新排列車站。'
         '"header" 為圖片上的車站欄名（只列車站，不含車次、行駛日、星期欄）；'
@@ -171,11 +209,25 @@ RULE = ('請完全依照圖片上由左到右的欄位順序作答，不要重�
 
 def read_rows(img, nos):
     """請 AI 讀指定車次；回傳 {車次: [固定車站順序 12 格]}"""
+    nos = {n for n in nos if n in img.get('boxes', {})} if img.get('boxes') else set(nos)
+    if not nos: return {}
+    hdr = img.get('hdr')
+    if hdr and img.get('boxes'):
+        n = len(hdr)
+        prompt = (f'這是台灣高鐵時刻表裁切後的圖片：最上方是表頭，下面每一列是一個車次（車次號碼在最左欄）。'
+                  f'車站欄由左到右依序為：{"、".join(hdr)}（共 {n} 欄）；表格中其他非車站欄位（如行駛日、星期）請略過。'
+                  f'\n請讀出車次 {"、".join(sorted(nos))} 在這 {n} 個車站欄的時間，依上述欄位順序輸出，'
+                  f'每個陣列剛好 {n} 個元素；空白、「-」、「─」或箭頭（不停靠）填 null；時間格式 "HH:MM" 並加雙引號。'
+                  '\n只輸出一個 JSON 物件，不要任何說明文字。格式：{"5136":["14:45",null,...]}')
+        data = parse_json(chat(prompt, _strip_png(img, nos), max_tokens=1500))
+        rows = data.get('rows', data) if isinstance(data, dict) else {}
+        return {str(k): map_row(hdr, v) for k, v in rows.items() if str(k) in nos}
+    # 文字層找不到表頭時，退回請 AI 一併讀表頭
     prompt = (f'這是台灣高鐵時刻表的一部分。請讀出下列車次的各站時間：{"、".join(sorted(nos))}。\n' + RULE +
               '\n格式：{"header":["左營","台南",...],"rows":{"5136":["14:45",null,...]}}')
     data = parse_json(chat(prompt, img['png'], max_tokens=1500))
-    hdr = parse_header(data.get('header'))
-    return {str(k): map_row(hdr, v) for k, v in (data.get('rows') or {}).items() if str(k) in nos}
+    h = parse_header(data.get('header'))
+    return {str(k): map_row(h, v) for k, v in (data.get('rows') or {}).items() if str(k) in nos}
 
 def extract_all(img):
     """解析失敗時，請 AI 整張表重新擷取；表格過長時分上下兩半"""
@@ -184,16 +236,17 @@ def extract_all(img):
         im = img['img']; h = im.height; parts = []
         for top, bot in ((0, h // 2 + 40), (h // 2 - 40, h)):
             buf = io.BytesIO(); im.crop((0, top, im.width, bot)).save(buf, 'PNG'); parts.append(buf.getvalue())
-    rows = {}; hdr = None
+    rows = {}; known = img.get('hdr'); hdr = known
     for png in parts:
-        known = f'此表格的車站欄位由左到右依序為：{"、".join(h or "?" for h in hdr)}。' if hdr else ''
-        prompt = ('這是台灣高鐵時刻表的一部分。請逐列擷取所有車次。' + known + '\n' + RULE +
+        hint = f'此表格的車站欄位由左到右依序為：{"、".join(h or "?" for h in hdr)}。' if hdr else ''
+        prompt = ('這是台灣高鐵時刻表的一部分。請逐列擷取所有車次。' + hint + '\n' + RULE +
                   '\n每列另附 days：行駛日欄位原文，或星期欄有標記的星期如「一二三四五」，每日行駛填空字串。'
                   '\n格式：{"header":["南港","台北",...],"rows":[{"no":"803","days":"","t":["06:15",...]}]}')
         data = parse_json(chat(prompt, png, max_tokens=8000))
-        try: hdr = parse_header(data.get('header'))
-        except ValueError:
-            if not hdr: raise
+        if not known:                       # 文字層有表頭時以文字層為準
+            try: hdr = parse_header(data.get('header'))
+            except ValueError:
+                if not hdr: raise
         for r in data.get('rows') or []:
             no = str(r.get('no', '')).strip(); t = map_row(hdr, r.get('t'))
             if t and re.fullmatch(r'\d{3,4}', no): rows[no] = {'no': no, 'days_raw': str(r.get('days') or ''), 't': t}
