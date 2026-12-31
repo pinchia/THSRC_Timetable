@@ -1,24 +1,32 @@
 # -*- coding: utf-8 -*-
 """
-高鐵時刻表自動更新（GitHub Actions 每日台灣時間 06:00 執行；也可本機手動執行：python tools/update.py）
-流程：抓取高鐵「時刻表與票價查詢」頁面 → 下載所有時刻表 PDF → 比對 SHA-256
-  - PDF 與上次相同：沿用既有資料，不重新擷取
-  - PDF 有變動或新增：重新擷取並驗證
-  - 全部成功：時刻表內容有變才覆寫 hsr-site/timetables.json；status.json 記錄確認時間
-  - 任一步驟失敗：不動 timetables.json，只在 status.json 記錄失敗，網頁會提示資料可能不是最新
+高鐵時刻表自動更新（GitHub Actions 每日台灣時間 06:00 執行；本機：python tools/update.py）
+
+1. 抓取官網頁面 → 下載所有時刻表 PDF → 比對 SHA-256，未變動的 PDF 沿用既有資料
+2. 變動的 PDF：pdfplumber 解析 → 程式檢查（結構、時間遞增、與 PDF 文字層交叉比對）
+3. 有設定 Cloudflare Workers AI 時：
+   - 抽樣 + 可疑車次交給視覺模型讀圖驗算
+   - 程式檢查認為有問題、且 AI 讀值通過檢查 → 採用 AI 讀值（自動修正，soft-fail）
+   - 只有 AI 意見不同、程式檢查無異常 → 保留解析結果，但列為警告（soft-fail）
+   - pdfplumber 完全解析失敗 → 改由 AI 整表擷取，通過檢查才採用（soft-fail）
+4. 結果分三級：ok／warn（soft-fail，資料已更新但需要人看）／fail（不更新，保留舊資料）
+   warn、fail 會寫出 data/report.md，由 workflow 開 GitHub Issue 寄信通知
 """
-import io, json, os, re, sys, html, hashlib, datetime as dt, urllib.request, traceback
+import io, json, os, re, sys, html, hashlib, random, datetime as dt, urllib.request, traceback
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pdfplumber
-from pdf2json import ST, WK, parse_holiday, parse_regular, date_opts
+from pdf2json import ST, WK, parse_holiday, parse_regular, date_opts, exp_dates
+import ai_check as ai
 
 PAGE = 'https://www.thsrc.com.tw/ArticleContent/a3b630bb-1066-4352-a1ef-58c7b4e8ef7c'
 BASE = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 TT_PATH = os.path.join(BASE, 'hsr-site', 'timetables.json')
 ST_PATH = os.path.join(BASE, 'hsr-site', 'status.json')
-CACHE_PATH = os.path.join(BASE, 'data', 'pdf-cache.json')   # 不會部署到網站
+CACHE_PATH = os.path.join(BASE, 'data', 'pdf-cache.json')
+REPORT_PATH = os.path.join(BASE, 'data', 'report.md')
 TW = dt.timezone(dt.timedelta(hours=8))
 UA = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36'}
+SAMPLE_N = int(os.environ.get('AI_SAMPLE', '6'))
 
 def now_tw(): return dt.datetime.now(TW)
 def get(url, timeout=60):
@@ -41,73 +49,177 @@ def find_links(page_html):
         seen.add(url); out.append((title, url))
     return out
 
+# ---------- 中繼資料（適用期間）----------
 def to_date(s):
     y, m, d = map(int, s.strip().split('/')); return dt.date(y, m, d)
-
-def convert(title, pdf_bytes):
-    with pdfplumber.open(io.BytesIO(pdf_bytes)) as p: text = p.pages[0].extract_text() or ''
+def meta(title, pdf):
+    with pdfplumber.open(io.BytesIO(pdf)) as p: text = p.pages[0].extract_text() or ''
     period = re.search(r'適用期間[:：]\s*([0-9/~～,，、\s]+)', text)
-    if period:  # 疏運/假期時刻表
+    if period:
         keys = []
         for part in re.split(r'[,，、]', period.group(1)):
             if not part.strip(): continue
             ab = re.split(r'[~～]', part); a, b = to_date(ab[0]), to_date(ab[-1])
             while a <= b: keys.append(a.isoformat()); a += dt.timedelta(1)
-        keys = sorted(set(keys)); start, end = keys[0], keys[-1]
-        sy, ey = int(start[:4]), int(end[:4])
-        trains = parse_holiday(io.BytesIO(pdf_bytes), lambda m: sy if (m == 12 and sy != ey) else ey)
-        return {'id': f'holiday-{start}-{end}', 'name': title, 'start': start, 'end': end,
-                'dayOptions': date_opts(keys), 'trains': trains}
+        keys = sorted(set(keys)); start, end = keys[0], keys[-1]; sy, ey = int(start[:4]), int(end[:4])
+        return {'kind': 'holiday', 'year_of': (lambda m: sy if (m == 12 and sy != ey) else ey),
+                'tt': {'id': f'holiday-{start}-{end}', 'name': title, 'start': start, 'end': end, 'dayOptions': date_opts(keys)}}
     m = re.search(r'(\d{4}/\d{1,2}/\d{1,2})\s*起\s*適用', text + ' ' + title)
     if not m: raise ValueError(f'「{title}」找不到適用日期')
     start = to_date(m.group(1)).isoformat()
-    return {'id': f'regular-{start}', 'name': title, 'start': start, 'end': None,
-            'dayOptions': [{'key': k, 'label': '星期' + l} for k, l in zip(WK, '一二三四五六日')],
-            'trains': parse_regular(io.BytesIO(pdf_bytes))}
+    return {'kind': 'regular', 'year_of': None,
+            'tt': {'id': f'regular-{start}', 'name': title, 'start': start, 'end': None,
+                   'dayOptions': [{'key': k, 'label': '星期' + l} for k, l in zip(WK, '一二三四五六日')]}}
 
-def validate(tt):
+# ---------- 程式檢查 ----------
+def mins(t):
+    h, m = map(int, t.split(':')); v = h * 60 + m; return v + 1440 if v < 240 else v
+def row_problem(t, d):
+    """回傳問題描述；None 表示正常。檢查行車方向上的時間遞增與合理車程"""
+    if not t or len(t) != len(ST): return '欄位數錯誤'
+    seq = [x for x in (t if d == 'S' else t[::-1]) if x]
+    if len(seq) < 2: return '停靠站少於 2 站'
+    if any(not re.fullmatch(r'([01]\d|2[0-3]):[0-5]\d', x) for x in seq): return '時間格式錯誤'
+    v = [mins(x) for x in seq]
+    if any(b < a for a, b in zip(v, v[1:])): return '時間未依行車方向遞增'
+    if v[-1] - v[0] > 240: return '全程超過 4 小時'
+    return None
+def structural(tt):
     keys = {o['key'] for o in tt['dayOptions']}
     for d in 'SN':
         n = sum(t['dir'] == d for t in tt['trains'])
-        if n < 20: raise ValueError(f'「{tt["name"]}」{"南下" if d == "S" else "北上"}僅 {n} 班，疑似解析失敗')
+        if n < 20: raise ValueError(f'{"南下" if d == "S" else "北上"}僅 {n} 班，疑似解析失敗')
+    nos = [t['no'] for t in tt['trains']]
+    if len(nos) != len(set(nos)): raise ValueError('車次重複')
     for t in tt['trains']:
-        if len(t['t']) != len(ST) or sum(x is not None for x in t['t']) < 2: raise ValueError(f'「{tt["name"]}」車次 {t["no"]} 停靠資料異常')
-        if any(x and not re.fullmatch(r'([01]\d|2[0-3]):[0-5]\d', x) for x in t['t']): raise ValueError(f'「{tt["name"]}」車次 {t["no"]} 時間格式異常')
-        if t['days'] and not set(t['days']) <= keys: raise ValueError(f'「{tt["name"]}」車次 {t["no"]} 行駛日不在適用期間內')
+        if t['days'] and not set(t['days']) <= keys: raise ValueError(f'車次 {t["no"]} 行駛日不在適用期間內')
+def text_mismatch(pdf, trains):
+    """與 PDF 文字層交叉比對：每列時間個數是否一致（版面為橫式表格時才有效）"""
+    cnt = {}
+    with pdfplumber.open(io.BytesIO(pdf)) as p:
+        for pg in p.pages:
+            for line in (pg.extract_text() or '').split('\n'):
+                m = re.match(r'^(\d{3,4})\s', line)
+                if m: cnt[m.group(1)] = len(re.findall(r'\b\d\d:\d\d\b', line))
+    hit = [t for t in trains if t['no'] in cnt]
+    if len(hit) < 0.8 * len(trains): return set()          # 文字層不可靠（如直式小冊），略過
+    return {t['no'] for t in hit if cnt[t['no']] != sum(x is not None for x in t['t'])}
+
+# ---------- 單一 PDF 處理 ----------
+def process(title, pdf, h, notes):
+    md = meta(title, pdf); tt = dict(md['tt'])
+    try:
+        tt['trains'] = parse_holiday(io.BytesIO(pdf), md['year_of']) if md['kind'] == 'holiday' else parse_regular(io.BytesIO(pdf))
+        structural(tt)
+    except Exception as e:
+        notes.append(('info', f'「{title}」pdfplumber 解析失敗：{e}'))
+        return repair(title, pdf, md, notes)
+    bad = {t['no']: p for t in tt['trains'] if (p := row_problem(t['t'], t['dir']))}
+    mism = text_mismatch(pdf, tt['trains'])
+    suspicious = set(bad) | mism
+    fixed, disagree, unresolved = [], [], set(suspicious)
+    if ai.enabled():
+        try:
+            imgs = ai.table_images(pdf)
+            normal = sorted(t['no'] for t in tt['trains'] if t['no'] not in suspicious)
+            sample = set(random.Random(h).sample(normal, min(SAMPLE_N, len(normal))))
+            targets = suspicious | sample; byno = {t['no']: t for t in tt['trains']}
+            for img in imgs:
+                want = sorted(targets & img['nos'])
+                for i in range(0, len(want), 8):
+                    got = ai.read_rows(img, set(want[i:i + 8]))
+                    for no in want[i:i + 8]:
+                        at, tr = got.get(no), byno[no]
+                        if at is None: continue
+                        if at == tr['t']: unresolved.discard(no) if no in mism and no not in bad else None; continue
+                        if no in suspicious and row_problem(at, tr['dir']) is None:
+                            tr['t'] = at; fixed.append(no); unresolved.discard(no)
+                        elif no not in suspicious: disagree.append(no)
+        except Exception as e:
+            notes.append(('warn', f'「{title}」AI 驗算未完成：{e}'))
+    else:
+        notes.append(('info', f'「{title}」未設定 Cloudflare Workers AI，略過 AI 驗算'))
+    if fixed:
+        tt['aiFixed'] = sorted(fixed)
+        notes.append(('warn', f'「{title}」AI 自動修正車次：{"、".join(sorted(fixed))}（程式檢查發現異常，經 AI 讀圖修正）'))
+    if disagree:
+        notes.append(('warn', f'「{title}」AI 抽樣讀值與解析結果不同（保留解析結果，請人工核對）：{"、".join(sorted(disagree))}'))
+    still_bad = {no: bad[no] for no in unresolved if no in bad}
+    if still_bad:
+        notes.append(('info', f'「{title}」仍有無法修正的異常：' + '；'.join(f'{k} {v}' for k, v in sorted(still_bad.items()))))
+        return repair(title, pdf, md, notes)
+    if unresolved:
+        notes.append(('warn', f'「{title}」與 PDF 文字層比對不一致、未能確認：{"、".join(sorted(unresolved))}'))
+    return tt
+
+def repair(title, pdf, md, notes):
+    """pdfplumber 失敗時改由 AI 整表擷取"""
+    if not ai.enabled(): raise ValueError(f'「{title}」解析失敗，且未設定 AI 無法自動修復')
+    tt = dict(md['tt']); trains = []
+    for img in ai.table_images(pdf):
+        for r in ai.extract_all(img):
+            t = r['t']; idx = [i for i, x in enumerate(t) if x]
+            if len(idx) < 2: continue
+            d = 'S' if mins(t[idx[0]]) <= mins(t[idx[-1]]) else 'N'
+            raw = r['days_raw'].strip()
+            if md['kind'] == 'holiday': days = exp_dates(raw, md['year_of']) if raw else None
+            else: days = [WK['一二三四五六日'.index(c)] for c in '一二三四五六日' if c in raw] or None
+            trains.append({'no': r['no'], 'dir': d, 'days': days, 't': t})
+    tt['trains'] = trains; tt['source'] = 'ai'
+    structural(tt)
+    bad = [f'{t["no"]} {p}' for t in trains if (p := row_problem(t['t'], t['dir']))]
+    if bad: raise ValueError(f'「{title}」AI 擷取結果仍有異常：' + '；'.join(bad[:10]))
+    notes.append(('warn', f'「{title}」pdfplumber 無法正確解析，已改用 AI 擷取全表（共 {len(trains)} 班），請盡快檢查解析程式'))
+    return tt
+
+# ---------- 主流程 ----------
+def write_report(level, notes, stamp, err=None):
+    if level == 'ok':
+        if os.path.exists(REPORT_PATH): os.remove(REPORT_PATH)
+        return
+    head = '❌ 更新失敗（未更新資料，網站保留舊資料）' if level == 'fail' else '⚠️ 已更新，但有需要人工確認的地方（soft-fail）'
+    lines = [f'## {head}', '', f'- 執行時間：{stamp}（台灣時間）']
+    if err: lines.append(f'- 失敗原因：{err}')
+    lines += ['', '### 紀錄'] + [f'- [{lv}] {msg}' for lv, msg in notes] + ['', '請檢查 `tools/pdf2json.py` 的解析邏輯是否需要配合新版面調整。']
+    os.makedirs(os.path.dirname(REPORT_PATH), exist_ok=True)
+    open(REPORT_PATH, 'w', encoding='utf-8').write('\n'.join(lines))
 
 def main():
     now = now_tw(); stamp = now.isoformat(timespec='seconds'); today = now.date().isoformat()
     status = load(ST_PATH, {}); old_db = load(TT_PATH, {}); cache = load(CACHE_PATH, {})
     old_tts = {t['id']: t for t in old_db.get('timetables', [])}
+    notes = []
     try:
         links = find_links(get(PAGE).decode('utf-8', 'ignore'))
         if not links: raise ValueError('頁面上找不到任何時刻表 PDF 連結')
-        tts, new_cache, parsed, reused = [], {}, [], []
+        tts, new_cache = [], {}
         for title, url in links:
             pdf = get(url); h = hashlib.sha256(pdf).hexdigest(); c = cache.get(url)
             if c and c.get('sha256') == h and c.get('title') == title and c.get('id') in old_tts:
-                tt = old_tts[c['id']]; reused.append(title)          # PDF 沒變，沿用
+                tt = old_tts[c['id']]; notes.append(('info', f'「{title}」PDF 未變動，沿用'))
             else:
-                tt = convert(title, pdf); validate(tt); parsed.append(title)  # PDF 有變，重新擷取
+                tt = process(title, pdf, h, notes); notes.append(('info', f'「{title}」已重新擷取'))
             new_cache[url] = {'title': title, 'sha256': h, 'id': tt['id']}
-            if tt['end'] and tt['end'] < today: continue                # 已過期不收錄
+            if tt['end'] and tt['end'] < today: continue
             tts.append(tt)
         if not tts: raise ValueError('沒有任何有效的時刻表')
         ids = [t['id'] for t in tts]
         if len(ids) != len(set(ids)): raise ValueError('時刻表適用期間重複，請人工確認')
         tts.sort(key=lambda x: x['start'])
         changed = tts != old_db.get('timetables')
-        if changed:
-            save(TT_PATH, {'version': 1, 'stations': ST, 'generatedAt': stamp, 'timetables': tts}, compact=True)
+        if changed: save(TT_PATH, {'version': 1, 'stations': ST, 'generatedAt': stamp, 'timetables': tts}, compact=True)
         save(CACHE_PATH, new_cache)
-        status = {'ok': True, 'lastAttempt': stamp, 'lastSuccess': stamp,
+        level = 'warn' if any(lv == 'warn' for lv, _ in notes) else 'ok'
+        status = {'ok': True, 'level': level, 'lastAttempt': stamp, 'lastSuccess': stamp,
                   'dataChangedAt': stamp if changed else status.get('dataChangedAt') or old_db.get('generatedAt') or stamp,
                   'message': '', 'timetables': [t['name'] for t in tts]}
-        print('重新擷取：' + ('、'.join(parsed) or '無') + '｜沿用：' + ('、'.join(reused) or '無') + '｜時刻表內容' + ('有變更' if changed else '無變更'))
+        write_report(level, notes, stamp)
     except Exception as e:
         traceback.print_exc()
-        status.update({'ok': False, 'lastAttempt': stamp, 'message': str(e)[:300]})
-        print('更新失敗，保留原資料：', e)
+        status.update({'ok': False, 'level': 'fail', 'lastAttempt': stamp, 'message': str(e)[:300]})
+        write_report('fail', notes, stamp, str(e))
+    for lv, msg in notes: print(f'[{lv}] {msg}')
+    print('結果：', status['level'], status.get('message', ''))
     save(ST_PATH, status)
 
 if __name__ == '__main__': main()
