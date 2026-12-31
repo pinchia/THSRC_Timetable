@@ -21,8 +21,8 @@ jobs:
             "https://x-access-token:${TOKEN}@github.com/${{ github.repository }}.git" repo
       - name: 安裝套件
         run: |
-          python3 -m venv .venv
-          .venv/bin/pip install --quiet pdfplumber
+          python3 -m venv "$GITHUB_WORKSPACE/.venv"
+          "$GITHUB_WORKSPACE/.venv/bin/pip" install --quiet pdfplumber
       - name: 抓取、解析、驗算時刻表
         working-directory: repo
         env:
@@ -33,7 +33,7 @@ jobs:
           AI_SAMPLE: ${{ vars.AI_SAMPLE }}
         run: |
           echo "AI 設定：model=${CF_AI_MODEL:-<未設定>} max_calls=${AI_MAX_CALLS:-<未設定>} sample=${AI_SAMPLE:-<未設定>}"
-          ../.venv/bin/python tools/update.py
+          "$GITHUB_WORKSPACE/.venv/bin/python" tools/update.py
       - name: 提交變更（觸發 Cloudflare Pages 自動部署）
         working-directory: repo
         run: |
