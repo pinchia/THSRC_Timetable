@@ -1,33 +1,44 @@
 # -*- coding: utf-8 -*-
 """
 高鐵時刻表自動更新（GitHub Actions 每日台灣時間 06:00 執行；也可本機手動執行：python tools/update.py）
-流程：抓取高鐵「時刻表與票價查詢」頁面 → 下載所有時刻表 PDF → 轉成 JSON → 驗證
-  - 全部成功且通過驗證：覆寫 hsr-site/timetables.json，並在 status.json 記錄成功時間
+流程：抓取高鐵「時刻表與票價查詢」頁面 → 下載所有時刻表 PDF → 比對 SHA-256
+  - PDF 與上次相同：沿用既有資料，不重新擷取
+  - PDF 有變動或新增：重新擷取並驗證
+  - 全部成功：時刻表內容有變才覆寫 hsr-site/timetables.json；status.json 記錄確認時間
   - 任一步驟失敗：不動 timetables.json，只在 status.json 記錄失敗，網頁會提示資料可能不是最新
 """
-import io, json, os, re, sys, html, datetime as dt, urllib.request, traceback
+import io, json, os, re, sys, html, hashlib, datetime as dt, urllib.request, traceback
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pdfplumber
 from pdf2json import ST, WK, parse_holiday, parse_regular, date_opts
 
 PAGE = 'https://www.thsrc.com.tw/ArticleContent/a3b630bb-1066-4352-a1ef-58c7b4e8ef7c'
-ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'hsr-site')
-TT_PATH, ST_PATH = os.path.join(ROOT, 'timetables.json'), os.path.join(ROOT, 'status.json')
+BASE = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+TT_PATH = os.path.join(BASE, 'hsr-site', 'timetables.json')
+ST_PATH = os.path.join(BASE, 'hsr-site', 'status.json')
+CACHE_PATH = os.path.join(BASE, 'data', 'pdf-cache.json')   # 不會部署到網站
 TW = dt.timezone(dt.timedelta(hours=8))
 UA = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36'}
 
 def now_tw(): return dt.datetime.now(TW)
 def get(url, timeout=60):
     with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout) as r: return r.read()
+def load(path, default):
+    try: return json.load(open(path, encoding='utf-8'))
+    except Exception: return default
+def save(path, obj, compact=False):
+    os.makedirs(os.path.dirname(path), exist_ok=True); tmp = path + '.tmp'
+    json.dump(obj, open(tmp, 'w', encoding='utf-8'), ensure_ascii=False, **({'separators': (',', ':')} if compact else {'indent': 1}))
+    os.replace(tmp, path)
 
 def find_links(page_html):
     out, seen = [], set()
     for m in re.finditer(r'<a[^>]+href="([^"]*Attachment/Download[^"]*)"[^>]*>(.*?)</a>', page_html, re.S):
-        url = html.unescape(m.group(1)); title = re.sub(r'\s+', ' ', re.sub('<[^>]+>', '', m.group(2))).strip()
+        url = html.unescape(m.group(1)); title = html.unescape(re.sub(r'\s+', ' ', re.sub('<[^>]+>', '', m.group(2))).strip())
         if '時刻表' not in title: continue
         if url.startswith('/'): url = 'https://www.thsrc.com.tw' + url
         if url in seen: continue
-        seen.add(url); out.append((html.unescape(title), url))
+        seen.add(url); out.append((title, url))
     return out
 
 def to_date(s):
@@ -66,30 +77,37 @@ def validate(tt):
 
 def main():
     now = now_tw(); stamp = now.isoformat(timespec='seconds'); today = now.date().isoformat()
-    try: status = json.load(open(ST_PATH, encoding='utf-8'))
-    except Exception: status = {}
+    status = load(ST_PATH, {}); old_db = load(TT_PATH, {}); cache = load(CACHE_PATH, {})
+    old_tts = {t['id']: t for t in old_db.get('timetables', [])}
     try:
         links = find_links(get(PAGE).decode('utf-8', 'ignore'))
         if not links: raise ValueError('頁面上找不到任何時刻表 PDF 連結')
-        tts = []
+        tts, new_cache, parsed, reused = [], {}, [], []
         for title, url in links:
-            tt = convert(title, get(url)); validate(tt)
-            if tt['end'] and tt['end'] < today: continue  # 已過期，不收錄
+            pdf = get(url); h = hashlib.sha256(pdf).hexdigest(); c = cache.get(url)
+            if c and c.get('sha256') == h and c.get('title') == title and c.get('id') in old_tts:
+                tt = old_tts[c['id']]; reused.append(title)          # PDF 沒變，沿用
+            else:
+                tt = convert(title, pdf); validate(tt); parsed.append(title)  # PDF 有變，重新擷取
+            new_cache[url] = {'title': title, 'sha256': h, 'id': tt['id']}
+            if tt['end'] and tt['end'] < today: continue                # 已過期不收錄
             tts.append(tt)
         if not tts: raise ValueError('沒有任何有效的時刻表')
         ids = [t['id'] for t in tts]
         if len(ids) != len(set(ids)): raise ValueError('時刻表適用期間重複，請人工確認')
         tts.sort(key=lambda x: x['start'])
-        db = {'version': 1, 'stations': ST, 'generatedAt': stamp, 'timetables': tts}
-        tmp = TT_PATH + '.tmp'
-        json.dump(db, open(tmp, 'w', encoding='utf-8'), ensure_ascii=False, separators=(',', ':'))
-        os.replace(tmp, TT_PATH)
-        status = {'ok': True, 'lastAttempt': stamp, 'lastSuccess': stamp, 'message': '', 'timetables': [t['name'] for t in tts]}
-        print('更新成功：' + '、'.join(status['timetables']))
+        changed = tts != old_db.get('timetables')
+        if changed:
+            save(TT_PATH, {'version': 1, 'stations': ST, 'generatedAt': stamp, 'timetables': tts}, compact=True)
+        save(CACHE_PATH, new_cache)
+        status = {'ok': True, 'lastAttempt': stamp, 'lastSuccess': stamp,
+                  'dataChangedAt': stamp if changed else status.get('dataChangedAt') or old_db.get('generatedAt') or stamp,
+                  'message': '', 'timetables': [t['name'] for t in tts]}
+        print('重新擷取：' + ('、'.join(parsed) or '無') + '｜沿用：' + ('、'.join(reused) or '無') + '｜時刻表內容' + ('有變更' if changed else '無變更'))
     except Exception as e:
         traceback.print_exc()
         status.update({'ok': False, 'lastAttempt': stamp, 'message': str(e)[:300]})
         print('更新失敗，保留原資料：', e)
-    json.dump(status, open(ST_PATH, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+    save(ST_PATH, status)
 
 if __name__ == '__main__': main()
