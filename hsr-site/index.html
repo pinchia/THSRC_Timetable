@@ -73,10 +73,8 @@ function nd(t){return m(t)>=1440?'（翌日）':''}
 function press(sel,attr,val){document.querySelectorAll(sel).forEach(function(z){z.setAttribute('aria-pressed',z.getAttribute(attr)==val?'true':'false')})}
 function dirOf(a,b){return IDX[a]<IDX[b]?'S':'N'}
 function stOpts(sel){sel.innerHTML=ST.map(function(s){return'<option>'+s+'</option>'}).join('')}
-function twNow(){return new Date(Date.now()+8*3600000)}
-function todayTW(){return twNow().toISOString().slice(0,10)}
+function todayTW(){return new Date(Date.now()+8*3600000).toISOString().slice(0,10)}
 function fmtTime(iso){var d=new Date(iso);if(isNaN(d))return iso;var t=new Date(d.getTime()+8*3600000).toISOString();return t.slice(0,10).replace(/-/g,'/')+' '+t.slice(11,16)}
-/* 日期 */
 function nextKey(a,b){if(a[0]=='w')return +b.slice(1)==+a.slice(1)+1;return (new Date(b+'T00:00:00Z')-new Date(a+'T00:00:00Z'))==86400000}
 function shortLabel(k){var o=TT.dayOptions.find(function(z){return z.key==k});return (o?o.label:k).replace(/（.*）/,'').replace('星期','')}
 function fmtDays(ds){if(!ds)return'每日';if(TT.dayOptions.every(function(o){return ds.indexOf(o.key)>=0}))return'每日';
@@ -87,7 +85,6 @@ function runsOn(t,day){return !day||!t.days||t.days.indexOf(day)>=0}
 function daysOf(t){return t.days||TT.dayOptions.map(function(o){return o.key})}
 function inter(a,b){return a.filter(function(x){return b.indexOf(x)>=0})}
 function fillDays(sel){var v=sel.value;sel.innerHTML='<option value="">全部日期</option>'+TT.dayOptions.map(function(o){return'<option value="'+o.key+'">'+esc(o.label)+'</option>'}).join('');if([].some.call(sel.options,function(o){return o.value==v}))sel.value=v}
-/* 時間軸 */
 function timeline(tr,ranges,title){
  var order=ST.map(function(_,i){return i});if(tr.dir=='N')order.reverse();
  var h='<div class="tl-title">'+esc(title)+'</div><div class="tl">';
@@ -107,7 +104,6 @@ function makeCard(L,head,detailFn){var e=document.createElement('div');e.classNa
  e.addEventListener('keydown',function(ev){if(ev.target!==e)return;if(ev.key=='Enter'||ev.key==' '){ev.preventDefault();tog()}});
  L.appendChild(e)}
 var CARET='<span class="caret">▼ 時間軸</span>';
-/* ===== 單區段 ===== */
 function renderAPre(){var rev=A.from!=A.to&&dirOf(A.from,A.to)=='N',key=rev?'N':'S';if($('a-presets').getAttribute('data-k')==key)return;$('a-presets').setAttribute('data-k',key);
  $('a-presets').innerHTML=APRE.map(function(p){var q=rev?[p[1],p[0]]:p;return'<button type="button" data-ap="'+q.join('-')+'">'+q.join('→')+'</button>'}).join('');
  $('a-presets').querySelectorAll('[data-ap]').forEach(function(b){b.addEventListener('click',function(){var p=b.getAttribute('data-ap').split('-');A.from=p[0];A.to=p[1];A.dur=0;drawA()})})}
@@ -137,7 +133,6 @@ function drawA(){syncA();var L=$('a-l');L.innerHTML='';
  f.forEach(function(x){var sp=stops.map(function(k){return ST[k]+' '+x.tr.t[k]}).join('｜');
   makeCard(L,'<div class="cardrow"><div><b>'+esc(x.tr.no)+'</b>'+(x.d<=lo+CFG.fastestToleranceSegment?'<span class="tag">最快</span>':'')+CARET+'<div class="mut xs">'+esc(fmtDays(x.tr.days))+'</div></div><div class="sm">'+A.from+' <b>'+x.a+'</b> → '+A.to+' <b>'+x.b+'</b>'+nd(x.b)+(sp?'<div class="mut xs">'+sp+'</div>':'')+'</div><div class="sm"><b>'+hmTxt(x.d)+'</b></div></div>',
    function(){return timeline(x.tr,[[fi,ti]],'車次 '+x.tr.no)})})}
-/* ===== 兩階段 ===== */
 function renderBPre(){var rev=B.from!=B.to&&dirOf(B.from,B.to)=='N',key=rev?'N':'S';if($('b-presets').getAttribute('data-k')==key)return;$('b-presets').setAttribute('data-k',key);
  $('b-presets').innerHTML=BPRE.map(function(p){var q=rev?p.slice().reverse():p;return'<button type="button" data-bp="'+q.join('-')+'">'+q.join('→')+'</button>'}).join('');
  $('b-presets').querySelectorAll('[data-bp]').forEach(function(b){b.addEventListener('click',function(){var p=b.getAttribute('data-bp').split('-');B.from=p[0];B.via=p[1];B.to=p[2];drawB()})})}
@@ -170,7 +165,6 @@ function drawB(){syncB();var L=$('b-l');L.innerHTML='';var lay=getLay();
   else head=top+'<div class="sm">① <b>'+esc(x.a.no)+'</b> '+B.from+' '+x.a.t[f]+nd(x.a.t[f])+' → '+B.via+' '+x.a.t[v]+nd(x.a.t[v])+'</div><div class="sm mut">　'+B.via+'停留 <b>'+x.w+'</b> 分鐘</div><div class="sm">② <b>'+esc(x.b.no)+'</b> '+B.via+' '+x.b.t[v]+nd(x.b.t[v])+' → '+B.to+' '+x.b.t[t]+nd(x.b.t[t])+'</div>';
   makeCard(L,head,function(){if(x.same)return timeline(x.a,[[f,t]],'車次 '+x.a.no+'（不換車）');
    return timeline(x.a,[[f,v]],'① 車次 '+x.a.no)+'<div class="tl-xfer">⇣ '+B.via+'停留 '+x.w+' 分鐘（'+x.a.t[v]+' 抵達 → '+x.b.t[v]+' 開車）</div>'+timeline(x.b,[[v,t]],'② 車次 '+x.b.no)})})}
-/* ===== 時刻表與更新狀態 ===== */
 function covers(x,d){if(x.end)return x.dayOptions.some(function(o){return o.key==d});return x.start<=d}
 function autoPick(list){var d=todayTW();
  var sp=list.filter(function(x){return x.end&&covers(x,d)}).sort(function(a,b){return a.dayOptions.length-b.dayOptions.length});if(sp.length)return sp[0].id;
@@ -179,10 +173,10 @@ function autoPick(list){var d=todayTW();
 function setTT(id){TT=DB.timetables.find(function(x){return x.id==id});fillDays($('a-day'));fillDays($('b-day'));
  $('tt-info').textContent='適用期間：'+TT.start.replace(/-/g,'/')+(TT.end?' ～ '+TT.end.replace(/-/g,'/'):' 起')+'｜南下 '+TT.trains.filter(function(x){return x.dir=='S'}).length+' 班、北上 '+TT.trains.filter(function(x){return x.dir=='N'}).length+' 班';
  A.dur=0;drawA();drawB()}
-function showStatus(st){var last=(st&&st.lastSuccess)||DB.generatedAt,w=$('upd-warn'),msgs=[];
- $('upd-info').textContent=last?'時刻表資料最後更新：'+fmtTime(last)+'（台灣時間）':'時刻表資料最後更新：未知';
+function showStatus(st){var chk=st&&st.lastSuccess,chg=(st&&st.dataChangedAt)||DB.generatedAt,w=$('upd-warn'),msgs=[];
+ $('upd-info').textContent=(chk?'最後確認：'+fmtTime(chk):'最後確認：未知')+(chg?'｜時刻表內容更新：'+fmtTime(chg):'')+'（台灣時間）';
  if(st&&st.ok===false)msgs.push('最近一次自動更新失敗（'+fmtTime(st.lastAttempt)+'），目前顯示的是先前的資料，可能不是最新。');
- else if(last&&(Date.now()-new Date(last).getTime())>CFG.staleAfterHours*3600000)msgs.push('資料已超過 '+CFG.staleAfterHours+' 小時未更新，可能不是最新。');
+ else if(chk&&(Date.now()-new Date(chk).getTime())>CFG.staleAfterHours*3600000)msgs.push('資料已超過 '+CFG.staleAfterHours+' 小時未確認，可能不是最新。');
  if(msgs.length){w.textContent='⚠ '+msgs.join(' ')+' 搭乘前請以台灣高鐵官網為準。';w.classList.remove('hidden')}}
 function init(db,cfg,st){DB=db;CFG=cfg;ST=db.stations;ST.forEach(function(s,i){IDX[s]=i});
  A={from:cfg.segment.default[0],to:cfg.segment.default[1],stops:[],dur:0};APRE=cfg.segment.presets;
