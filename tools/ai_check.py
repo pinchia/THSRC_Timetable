@@ -101,21 +101,49 @@ def ping():
     return _complete([{'role': 'user', 'content': '請只回覆 OK'}], 200, timeout=60)
 
 # ---------- 回覆解析（容錯）----------
+def _decode_all(s):
+    """從字串中依序解碼所有 JSON 物件／陣列；多個物件時合併（模型有時分成多段輸出）"""
+    dec = json.JSONDecoder(); objs = []; i = 0
+    while True:
+        m = re.search(r'[{\[]', s[i:])
+        if not m: break
+        j = i + m.start()
+        try: obj, end = dec.raw_decode(s, j); objs.append(obj); i = end
+        except json.JSONDecodeError: i = j + 1
+    if not objs: raise ValueError('沒有可解碼的 JSON')
+    dicts = [o for o in objs if isinstance(o, dict)]
+    if not dicts: return objs[0]
+    merged = {}
+    for d in dicts:
+        for k, v in d.items():
+            if k == 'rows' and isinstance(v, dict) and isinstance(merged.get('rows'), dict): merged['rows'].update(v)
+            elif k == 'rows' and isinstance(v, list) and isinstance(merged.get('rows'), list): merged['rows'] += v
+            else: merged.setdefault(k, v)
+    return merged
+
 def parse_json(text):
-    """從模型回覆中取出 JSON，並修正常見格式錯誤（程式碼框、尾逗號、單引號、未加引號的時間、None 等）"""
-    s = re.sub(r'```(?:json)?', '', text)
-    m = re.search(r'(\{.*\}|\[.*\])', s, re.S)
-    if not m: raise ValueError(f'AI 回覆中找不到 JSON：{text[:120]}')
-    s = m.group(1)
-    try: return json.loads(s)
+    """從模型回覆中取出 JSON，並修正常見格式錯誤（程式碼框、多段 JSON、尾逗號、單引號、未加引號的時間、None 等）"""
+    s = re.sub(r'```(?:json)?', '', text or '')
+    if not re.search(r'[{\[]', s): raise ValueError(f'AI 回覆中找不到 JSON：{s[:120]}')
+    try: return json.loads(s.strip())
     except json.JSONDecodeError: pass
-    s = re.sub(r'(?<![\w"])(None|NULL|Null|nil|-|─|—)(?![\w"])', 'null', s)
-    s = re.sub(r'(?<!["\d:])\b(\d{1,2}:\d\d)\b(?![\d"])', r'"\1"', s)   # 未加引號的時間
-    s = s.replace("'", '"')
-    s = re.sub(r',\s*([\]}])', r'\1', s)                               # 尾逗號
-    s = re.sub(r'"\s*\n\s*"', '","', s)                                # 漏逗號（換行分隔）
-    s = re.sub(r'(\]|\}|"|null)\s+(?=["\[{]|null)', r'\1,', s)          # 漏逗號（空白分隔）
-    return json.loads(s)
+    best = None
+    try:
+        best = _decode_all(s)
+        if not (isinstance(best, dict) and len(best) <= 1 and best.get('header')): return best
+    except ValueError: pass
+    m = re.search(r'(\{.*\}|\[.*\])', s, re.S)
+    t = m.group(1) if m else s
+    t = re.sub(r'(?<![\w"])(None|NULL|Null|nil|-|─|—)(?![\w"])', 'null', t)
+    t = re.sub(r'(?<!["\d:])\b(\d{1,2}:\d\d)\b(?![\d"])', r'"\1"', t)   # 未加引號的時間
+    t = t.replace("'", '"')
+    t = re.sub(r',\s*([\]}])', r'\1', t)                               # 尾逗號
+    t = re.sub(r'"\s*\n\s*"', '","', t)                                # 漏逗號（換行分隔）
+    t = re.sub(r'(\]|\}|"|null)\s+(?=["\[{]|null)', r'\1,', t)          # 漏逗號（空白分隔）
+    try: return json.loads(t)
+    except json.JSONDecodeError:
+        if best is not None: return best
+        return _decode_all(t)
 
 def norm_time(x):
     if x in (None, '', '-', '─', '—', 'null'): return None
@@ -152,9 +180,22 @@ def parse_header(raw):
 # ---------- 對應與原因記錄 ----------
 last_issues = {}   # 最近一次 read_rows 中，無法使用的車次及原因（供報告使用）
 
-def map_row_why(header, vals):
+def _is_time(x):
+    return x is None or str(x).strip() in ('', '-', '─', '—', 'null') or bool(re.fullmatch(r'\d{1,2}:\d\d', str(x).strip()))
+
+def _trim_extra(vals, n, no=None):
+    """AI 多回傳欄位時（常見：開頭多了車次號、結尾多了行駛日），只去掉明顯不是時間的頭尾欄"""
+    v = list(vals)
+    while len(v) > n:
+        if v and (not _is_time(v[0]) or (no and str(v[0]).strip() == no)): v.pop(0)
+        elif v and not _is_time(v[-1]): v.pop()
+        else: break
+    return v
+
+def map_row_why(header, vals, no=None):
     """同 map_row，但無法使用時回傳原因：(12 格或 None, 原因)"""
     if not isinstance(vals, list): return None, f'回傳格式不是陣列：{str(vals)[:30]}'
+    if len(vals) > len(header): vals = _trim_extra(vals, len(header), no)
     if len(vals) != len(header): return None, f'回傳 {len(vals)} 欄，應為 {len(header)} 欄'
     out = [None] * len(ST)
     for h, v in zip(header, vals):
@@ -170,7 +211,7 @@ def _collect(header, rows, nos):
     got = {str(k).strip(): v for k, v in rows.items()} if isinstance(rows, dict) else {}
     for no in nos:
         if no not in got: last_issues[no] = 'AI 回覆中沒有此車次'; continue
-        t, why = map_row_why(header, got[no])
+        t, why = map_row_why(header, got[no], no)
         if t: out[no] = t
         else: last_issues[no] = why
     return out
@@ -279,6 +320,7 @@ def extract_all(img):
             except ValueError:
                 if not hdr: raise
         for r in data.get('rows') or []:
-            no = str(r.get('no', '')).strip(); t = map_row(hdr, r.get('t'))
+            no = str(r.get('no', '')).strip()
+            t, _ = map_row_why(hdr, r.get('t'), no) if hdr else (None, '')
             if t and re.fullmatch(r'\d{3,4}', no): rows[no] = {'no': no, 'days_raw': str(r.get('days') or ''), 't': t}
     return list(rows.values())
