@@ -108,48 +108,61 @@ def diff_txt(a, b):
     return '、'.join(f'{ST[i]} {a[i] or "—"}→{b[i] or "—"}' for i in range(len(ST)) if a[i] != b[i])
 
 def ai_verify(title, pdf, h, tt, bad, mism, notes):
-    """回傳 (fixed, unresolved)；過程中寫入 notes"""
+    """回傳 (fixed, unresolved)；過程中寫入 notes。
+    原則：PDF 文字層為第一手資料。解析結果已通過程式檢查且與文字層一致時，
+    AI 讀圖的單一分歧只記錄、不寄信；僅在多數抽樣都出現分歧（疑似版面改變）時才警告。"""
     suspicious = set(bad) | mism; unresolved = set(suspicious)
     byno = {t['no']: t for t in tt['trains']}
     imgs = ai.table_images(pdf)
-    normal = sorted(no for no in byno if no not in suspicious)
+    on_img = set().union(*(x['nos'] for x in imgs)) if imgs else set()
+    normal = sorted(no for no in byno if no not in suspicious and no in on_img)
     sample = set(random.Random(h).sample(normal, min(SAMPLE_N, len(normal))))
     targets = suspicious | sample
-    first, errors = {}, []
+    def usable(v): return bool(v) and sum(1 for x in v if x) >= 2      # 少於 2 個時間 = AI 沒找到該列
+    first, errors, missing = {}, [], set()
     for img in imgs:
         want = sorted(targets & img['nos'])
         for i in range(0, len(want), BATCH):
-            try: first.update({k: v for k, v in ai.read_rows(img, set(want[i:i + BATCH])).items() if v})
+            try: first.update({k: v for k, v in ai.read_rows(img, set(want[i:i + BATCH])).items() if usable(v)})
             except ai.AIConfigError: raise
             except Exception as e: errors.append(str(e)[:120])
-    # 與解析不同者，單獨重讀一次確認
+    missing = targets - set(first)
     differ = [no for no, at in first.items() if at != byno[no]['t']]
     second = {}
     for no in differ:
         img = next((x for x in imgs if no in x['nos']), None)
-        try: second[no] = ai.read_rows(img, {no}).get(no)
+        try:
+            v = ai.read_rows(img, {no}).get(no)
+            if usable(v): second[no] = v
         except ai.AIConfigError: raise
         except Exception as e: errors.append(str(e)[:120])
-    fixed, confirmed, noise = [], [], []
+    fixed, consistent, noise = [], [], []
     for no, at in first.items():
         tr = byno[no]
         if at == tr['t']:
             if no in mism and no not in bad: unresolved.discard(no)
             continue
         again = second.get(no)
-        if again == tr['t']: noise.append(no); continue                      # 重讀後與解析一致 → AI 誤讀
-        if again != at: noise.append(no); continue                           # AI 兩次不一致 → 不採信
-        if no in suspicious and row_problem(at, tr['dir']) is None:
-            notes_detail = diff_txt(tr['t'], at)
-            tr['t'] = at; fixed.append(f'{no}（{notes_detail}）'); unresolved.discard(no)
-        elif no not in suspicious:
-            confirmed.append(f'{no}（{diff_txt(tr["t"], at)}）')
-    checked = len(first)
-    note(notes, 'info', f'「{title}」AI 驗算 {checked} 班（抽樣 {len(sample & set(first))}、可疑 {len(suspicious & set(first))}），AI 呼叫累計 {ai.calls} 次')
+        if again is None or again == tr['t'] or again != at: noise.append(no); continue
+        if no in suspicious:
+            if row_problem(at, tr['dir']) is None:
+                d = diff_txt(tr['t'], at); tr['t'] = at
+                fixed.append(f'{no}（{d}）'); unresolved.discard(no)
+        else:
+            consistent.append((no, diff_txt(tr['t'], at), row_problem(at, tr['dir']) is None))
+    checked_sample = len(sample & set(first))
+    note(notes, 'info', f'「{title}」AI 驗算 {len(first)} 班（抽樣 {checked_sample}、可疑 {len(suspicious & set(first))}），AI 呼叫累計 {ai.calls} 次')
+    if missing: note(notes, 'info', f'「{title}」AI 未能在圖上讀到（略過）：{"、".join(sorted(missing))}')
     if noise: note(notes, 'info', f'「{title}」AI 讀值前後不一致或重讀後與解析相符，視為 AI 誤讀：{"、".join(sorted(noise))}')
     if errors: note(notes, 'info', f'「{title}」部分 AI 回覆無法解析（已略過）：{len(errors)} 次，例如：{errors[0]}')
-    if confirmed: note(notes, 'warn', f'「{title}」AI 兩次讀值一致但與解析結果不同（保留解析結果，請對照官網 PDF 核對；格式：站名 解析值→AI值）：' + '；'.join(confirmed), 'ai')
-    if suspicious and not first: note(notes, 'warn', f'「{title}」有可疑車次但 AI 未能讀取：{"、".join(sorted(suspicious))}', 'parse')
+    if consistent:
+        detail = '；'.join(f'{no}（{d}）' for no, d, _ in consistent)
+        credible = [c for c in consistent if c[2]]
+        if checked_sample >= 3 and len(credible) * 2 > checked_sample:
+            note(notes, 'warn', f'「{title}」多數抽樣車次的 AI 讀值與解析不同，可能是 PDF 版面改變導致解析錯位（保留解析結果，請對照官網 PDF 核對；格式：站名 解析值→AI值）：{detail}', 'ai')
+        else:
+            note(notes, 'info', f'「{title}」少數車次 AI 讀值與解析不同，但解析結果已通過程式檢查並與 PDF 文字層一致，判定為 AI 讀圖誤差：{detail}')
+    if suspicious and not (suspicious & set(first)): note(notes, 'warn', f'「{title}」有可疑車次但 AI 未能讀取：{"、".join(sorted(suspicious))}', 'parse')
     return fixed, unresolved
 
 def process(title, pdf, h, notes):
