@@ -1,0 +1,203 @@
+<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>高鐵班次查詢</title>
+<style>
+:root{--bg:#fff;--fg:#1f2937;--mut:#6b7280;--bd:#e5e7eb;--ac:#e85d04;--chip:#fff3e8;--soft:#f9fafb;--warnbg:#fef3c7;--warnfg:#92400e}
+@media (prefers-color-scheme:dark){:root{--bg:#111827;--fg:#f3f4f6;--mut:#9ca3af;--bd:#374151;--ac:#fb923c;--chip:#3b2416;--soft:#1f2937;--warnbg:#422006;--warnfg:#fcd34d}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}body{margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,"Noto Sans TC","Microsoft JhengHei",sans-serif}
+.wrap{max-width:880px;margin:0 auto;padding:16px}h1{font-size:22px;margin:0 0 8px}h3{font-size:14px;margin:12px 0 6px;color:var(--mut);font-weight:600}
+.mut{color:var(--mut)}.sm{font-size:14px}.xs{font-size:12px}
+select,input[type=time],input[type=number]{background:var(--bg);color:var(--fg);border:1px solid var(--bd);border-radius:8px;padding:6px 8px;width:100%;font-size:14px}
+button{border:1px solid var(--bd);border-radius:8px;padding:6px 10px;background:var(--bg);color:var(--fg);font-size:14px;cursor:pointer}
+button:disabled{opacity:.4;cursor:not-allowed}button[aria-pressed=true]{background:var(--ac);color:#fff;border-color:var(--ac)}
+:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+.btn-strong{background:var(--chip);color:var(--ac);border:1.5px solid var(--ac);font-weight:700}
+@media (hover:hover){.btn-strong:hover{background:var(--ac);color:#fff}.card.click:hover{border-color:var(--ac)}}.btn-strong:active{background:var(--ac);color:#fff}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;align-items:center}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:10px}
+.list{display:grid;gap:8px}.card{border:1px solid var(--bd);border-radius:10px;padding:10px 12px}
+.cardrow{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px}
+.card.click{cursor:pointer}.card[aria-expanded=true]{border-color:var(--ac);box-shadow:0 2px 10px rgba(0,0,0,.1)}
+.caret{color:var(--mut);font-size:12px;margin-left:6px}.card[aria-expanded=true] .caret{color:var(--ac)}
+.tag{background:var(--chip);color:var(--ac);border-radius:999px;padding:1px 8px;font-size:12px;margin-left:4px}
+.tabs{border-bottom:1px solid var(--bd);padding-bottom:12px;margin-top:8px}.hidden{display:none!important}
+.panel{background:var(--soft);border:1px solid var(--bd);border-radius:10px;padding:10px 12px;margin-bottom:10px}
+.chip{border-radius:999px;padding:4px 10px;font-size:13px}.inline{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.inline select{width:auto}
+.err{color:#dc2626}.warn{background:var(--warnbg);color:var(--warnfg);border-radius:8px;padding:6px 10px;font-size:13px;margin-top:8px}
+.tl-wrap{margin-top:10px;padding-top:8px;border-top:2px solid var(--ac);cursor:default;container-type:inline-size}
+.tl-title{font-size:13px;font-weight:600;margin:6px 0 2px}
+.tl{display:flex;width:100%;padding:4px 0 6px}
+.tl-st{position:relative;flex:1 1 0;min-width:0;text-align:center;font-size:clamp(7px,2.4vw,13px);font-size:clamp(7px,2.5cqw,13px);color:var(--mut);white-space:nowrap}
+.tl-st .nm{display:block;height:20px;line-height:20px}.tl-st .tm{display:block;margin-top:6px;font-variant-numeric:tabular-nums}
+.tl-st .dot{display:block;width:10px;height:10px;border-radius:50%;background:var(--mut);margin:5px auto 0;position:relative;z-index:2}
+.tl-st::after,.tl-st.seg::before{content:"";position:absolute;top:29px;left:0;right:0;height:2px;background:var(--bd)}
+.tl-st:first-child::after{left:50%}.tl-st:last-child::after{right:50%}
+.tl-st.on,.tl-st.inner{color:var(--fg)}.tl-st.on{font-weight:700}
+.tl-st.on .dot{background:var(--ac);width:12px;height:12px;margin-top:4px}.tl-st.inner .dot{background:var(--ac)}
+.tl-st.seg::before{background:var(--ac);height:3px;top:28px;z-index:1}.tl-st.segR::before{left:50%}.tl-st.segL::before{right:50%}
+.tl-st.skip .nm,.tl-st.skip .dot{opacity:.4}.tl-st.skip .dot{background:transparent;border:2px solid var(--mut);width:8px;height:8px;margin-top:6px}
+.tl-xfer{font-size:13px;color:var(--ac);margin:4px 0;font-weight:600}
+</style></head><body><div class="wrap">
+<h1>高鐵班次查詢</h1>
+<div class="panel"><label class="sm">時刻表<select id="tt"></select></label><p id="tt-info" class="mut xs" style="margin:6px 0 0"></p><p id="upd-info" class="mut xs" style="margin:2px 0 0"></p><div id="upd-warn" class="warn hidden" role="status"></div></div>
+<p id="load-err" class="err sm hidden"></p>
+<div class="row tabs" role="tablist"><button type="button" data-tab="a" aria-pressed="true">單區段查詢</button><button type="button" data-tab="b" aria-pressed="false">兩階段停留轉乘組合</button></div>
+
+<section id="tab-a">
+<h3>區段</h3>
+<div class="row" id="a-presets"></div>
+<div class="row inline"><label class="sm">起站 <select id="a-from"></select></label><span>→</span><label class="sm">訖站 <select id="a-to"></select></label><button type="button" id="a-swap" class="btn-strong">⇄ 對調方向</button></div>
+<h3>條件</h3>
+<div class="grid"><label class="sm">搭乘日期<select id="a-day"></select></label><label class="sm">出發不早於<input id="a-af" type="time"></label><label class="sm">排序<select id="a-so"><option value="t">出發時間</option><option value="d">車程短→長</option></select></label></div>
+<div class="sm" style="margin-bottom:6px">指定停靠<span class="mut xs">（可複選，未選表示不限）</span></div><div class="row" id="a-stops"></div>
+<div class="sm" style="margin-bottom:6px">最長車程</div><div class="row" id="a-dur"></div>
+<p id="a-c" class="sm" aria-live="polite"></p><div id="a-l" class="list"></div>
+</section>
+
+<section id="tab-b" class="hidden">
+<h3>路線</h3>
+<div class="row" id="b-presets"></div>
+<div class="row inline"><label class="sm">起站 <select id="b-from"></select></label><span>→</span><label class="sm">轉乘站 <select id="b-via"></select></label><span>→</span><label class="sm">訖站 <select id="b-to"></select></label><button type="button" id="b-swap" class="btn-strong">⇄ 對調方向</button></div>
+<h3>條件</h3>
+<div class="grid"><label class="sm">搭乘日期<select id="b-day"></select></label><label class="sm">轉乘站最少停留時間<select id="b-min"></select><span id="b-other" class="inline hidden" style="margin-top:6px"><input id="b-oh" type="number" inputmode="decimal" min="0" step="any" style="width:80px" aria-label="小時"> 小時以上</span><span id="b-min-msg" class="xs mut"></span></label><label class="sm">出發不早於<input id="b-af" type="time"></label><label class="sm">排序<select id="b-so"><option value="t">出發時間</option><option value="d">總耗時短→長</option></select></label></div>
+<p id="b-c" class="sm" aria-live="polite"></p><div id="b-l" class="list"></div>
+</section>
+<p class="mut xs" style="margin-top:16px">點擊班次可展開停靠時間軸（橘色為乘車區段）。轉乘組合為每班第一段列車搭配停留時間達標後最早的第二段列車；停留時間為 0 分鐘時，會同時列出不換車（第一段列車直接開往訖站）及最快可銜接的換乘班次。實際班次與票價以台灣高鐵官網公告為準。</p>
+</div>
+<script>
+(function(){
+var DB,ST,TT,CFG,IDX={},A,B,APRE,BPRE;
+function $(id){return document.getElementById(id)}
+function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function m(t){var p=t.split(':'),v=+p[0]*60+ +p[1];return v<240?v+1440:v}
+function hmTxt(v){return v>=60?Math.floor(v/60)+' 時 '+v%60+' 分':v+' 分'}
+function nd(t){return m(t)>=1440?'（翌日）':''}
+function press(sel,attr,val){document.querySelectorAll(sel).forEach(function(z){z.setAttribute('aria-pressed',z.getAttribute(attr)==val?'true':'false')})}
+function dirOf(a,b){return IDX[a]<IDX[b]?'S':'N'}
+function stOpts(sel){sel.innerHTML=ST.map(function(s){return'<option>'+s+'</option>'}).join('')}
+function twNow(){return new Date(Date.now()+8*3600000)}
+function todayTW(){return twNow().toISOString().slice(0,10)}
+function fmtTime(iso){var d=new Date(iso);if(isNaN(d))return iso;var t=new Date(d.getTime()+8*3600000).toISOString();return t.slice(0,10).replace(/-/g,'/')+' '+t.slice(11,16)}
+/* 日期 */
+function nextKey(a,b){if(a[0]=='w')return +b.slice(1)==+a.slice(1)+1;return (new Date(b+'T00:00:00Z')-new Date(a+'T00:00:00Z'))==86400000}
+function shortLabel(k){var o=TT.dayOptions.find(function(z){return z.key==k});return (o?o.label:k).replace(/（.*）/,'').replace('星期','')}
+function fmtDays(ds){if(!ds)return'每日';if(TT.dayOptions.every(function(o){return ds.indexOf(o.key)>=0}))return'每日';
+ var order=TT.dayOptions.map(function(o){return o.key});ds=ds.slice().sort(function(a,b){return order.indexOf(a)-order.indexOf(b)});
+ var s=[],i=0;while(i<ds.length){var j=i;while(j+1<ds.length&&nextKey(ds[j],ds[j+1]))j++;s.push(j>i?shortLabel(ds[i])+'～'+shortLabel(ds[j]):shortLabel(ds[i]));i=j+1}
+ return (ds[0][0]=='w'?'星期':'')+s.join('、')}
+function runsOn(t,day){return !day||!t.days||t.days.indexOf(day)>=0}
+function daysOf(t){return t.days||TT.dayOptions.map(function(o){return o.key})}
+function inter(a,b){return a.filter(function(x){return b.indexOf(x)>=0})}
+function fillDays(sel){var v=sel.value;sel.innerHTML='<option value="">全部日期</option>'+TT.dayOptions.map(function(o){return'<option value="'+o.key+'">'+esc(o.label)+'</option>'}).join('');if([].some.call(sel.options,function(o){return o.value==v}))sel.value=v}
+/* 時間軸 */
+function timeline(tr,ranges,title){
+ var order=ST.map(function(_,i){return i});if(tr.dir=='N')order.reverse();
+ var h='<div class="tl-title">'+esc(title)+'</div><div class="tl">';
+ order.forEach(function(i,k){var stop=!!tr.t[i],cls='tl-st'+(stop?'':' skip');
+  ranges.forEach(function(r){var a=order.indexOf(r[0]),b=order.indexOf(r[1]);if(k<a||k>b)return;
+   if(stop)cls+=(k==a||k==b)?' on':' inner';
+   if(k==a&&k!=b)cls+=' seg segR';else if(k==b&&k!=a)cls+=' seg segL';else if(k>a&&k<b)cls+=' seg'});
+  if(/segR/.test(cls)&&/segL/.test(cls))cls=cls.replace(/ segR| segL/g,'');
+  h+='<div class="'+cls+'"><span class="nm">'+ST[i]+'</span><span class="dot"></span><span class="tm">'+(stop?tr.t[i]:'&nbsp;')+'</span></div>'});
+ return h+'</div>'}
+function makeCard(L,head,detailFn){var e=document.createElement('div');e.className='card click';e.tabIndex=0;e.setAttribute('role','button');e.setAttribute('aria-expanded','false');
+ e.innerHTML=head;var det=document.createElement('div');det.className='tl-wrap hidden';e.appendChild(det);
+ function tog(){var open=e.getAttribute('aria-expanded')!='true';
+  L.querySelectorAll('.card[aria-expanded=true]').forEach(function(c){if(c!==e){c.setAttribute('aria-expanded','false');c.querySelector('.tl-wrap').classList.add('hidden');c.querySelector('.caret').textContent='▼ 時間軸'}});
+  if(open&&!det.innerHTML)det.innerHTML=detailFn();e.setAttribute('aria-expanded',open?'true':'false');det.classList.toggle('hidden',!open);e.querySelector('.caret').textContent=open?'▲ 收合':'▼ 時間軸'}
+ e.addEventListener('click',function(ev){if(ev.target.closest('.tl-wrap'))return;tog()});
+ e.addEventListener('keydown',function(ev){if(ev.target!==e)return;if(ev.key=='Enter'||ev.key==' '){ev.preventDefault();tog()}});
+ L.appendChild(e)}
+var CARET='<span class="caret">▼ 時間軸</span>';
+/* ===== 單區段 ===== */
+function renderAPre(){var rev=A.from!=A.to&&dirOf(A.from,A.to)=='N',key=rev?'N':'S';if($('a-presets').getAttribute('data-k')==key)return;$('a-presets').setAttribute('data-k',key);
+ $('a-presets').innerHTML=APRE.map(function(p){var q=rev?[p[1],p[0]]:p;return'<button type="button" data-ap="'+q.join('-')+'">'+q.join('→')+'</button>'}).join('');
+ $('a-presets').querySelectorAll('[data-ap]').forEach(function(b){b.addEventListener('click',function(){var p=b.getAttribute('data-ap').split('-');A.from=p[0];A.to=p[1];A.dur=0;drawA()})})}
+function buildA(){stOpts($('a-from'));stOpts($('a-to'));
+ $('a-from').addEventListener('change',function(){A.from=this.value;A.dur=0;drawA()});$('a-to').addEventListener('change',function(){A.to=this.value;A.dur=0;drawA()});
+ $('a-swap').addEventListener('click',function(){var x=A.from;A.from=A.to;A.to=x;A.dur=0;drawA()});
+ $('a-stops').innerHTML=ST.map(function(s){return'<button type="button" class="chip" data-stop="'+s+'" aria-pressed="false">'+s+'</button>'}).join('')+'<button type="button" class="chip btn-strong" id="a-stops-clear">✕ 清除</button>';
+ $('a-stops').querySelectorAll('[data-stop]').forEach(function(b){b.addEventListener('click',function(){var s=b.getAttribute('data-stop'),i=A.stops.indexOf(s);if(i>=0)A.stops.splice(i,1);else A.stops.push(s);A.dur=0;drawA()})});
+ $('a-stops-clear').addEventListener('click',function(){A.stops=[];A.dur=0;drawA()});
+ ['a-day','a-af','a-so'].forEach(function(id){$(id).addEventListener('change',drawA)})}
+function syncA(){renderAPre();press('[data-ap]','data-ap',A.from+'-'+A.to);$('a-from').value=A.from;$('a-to').value=A.to;
+ $('a-stops').querySelectorAll('[data-stop]').forEach(function(b){var s=b.getAttribute('data-stop');b.disabled=(s==A.from||s==A.to);b.setAttribute('aria-pressed',A.stops.indexOf(s)>=0?'true':'false')})}
+function clusters(ds){var u=ds.filter(function(v,i,a){return a.indexOf(v)==i}).sort(function(a,b){return a-b}),g=[];u.forEach(function(v){var l=g[g.length-1];if(l&&v-l[l.length-1]<=3)l.push(v);else g.push([v])});return g}
+function drawA(){syncA();var L=$('a-l');L.innerHTML='';
+ if(A.from==A.to){$('a-c').textContent='起站與訖站相同，請重新選擇。';$('a-dur').innerHTML='';return}
+ var fi=IDX[A.from],ti=IDX[A.to],d=dirOf(A.from,A.to),day=$('a-day').value,at=$('a-af').value?m($('a-af').value):0;
+ var stops=A.stops.filter(function(s){return s!=A.from&&s!=A.to}).map(function(s){return IDX[s]});
+ var cand=TT.trains.filter(function(t){return t.dir==d&&t.t[fi]&&t.t[ti]&&stops.every(function(k){return t.t[k]})&&runsOn(t,day)&&m(t.t[fi])>=at}).map(function(t){return{tr:t,a:t.t[fi],b:t.t[ti],d:m(t.t[ti])-m(t.t[fi])}});
+ var g=clusters(cand.map(function(x){return x.d}));if(A.dur&&!g.some(function(c){return c[c.length-1]==A.dur}))A.dur=0;
+ $('a-dur').innerHTML='<button type="button" class="chip" data-dur="0" aria-pressed="'+(A.dur==0)+'">不限</button>'+g.map(function(c){var mx=c[c.length-1];return'<button type="button" class="chip" data-dur="'+mx+'" aria-pressed="'+(A.dur==mx)+'">≤ '+mx+' 分<span class="xs">（'+c.join('、')+'）</span></button>'}).join('');
+ $('a-dur').querySelectorAll('[data-dur]').forEach(function(b){b.addEventListener('click',function(){A.dur=+b.getAttribute('data-dur');drawA()})});
+ var f=cand.filter(function(x){return !A.dur||x.d<=A.dur});
+ f.sort($('a-so').value=='d'?function(p,q){return p.d-q.d||m(p.a)-m(q.a)}:function(p,q){return m(p.a)-m(q.a)});
+ var lo=cand.length?Math.min.apply(null,cand.map(function(x){return x.d})):0;
+ $('a-c').textContent=A.from+'→'+A.to+(A.stops.length?'（指定停靠：'+A.stops.join('、')+'）':'')+'：共 '+f.length+' 班'+(cand.length?'；最短 '+lo+' 分':'');
+ if(!f.length){L.innerHTML='<p class="mut sm">沒有符合條件的班次，請放寬條件。</p>';return}
+ f.forEach(function(x){var sp=stops.map(function(k){return ST[k]+' '+x.tr.t[k]}).join('｜');
+  makeCard(L,'<div class="cardrow"><div><b>'+esc(x.tr.no)+'</b>'+(x.d<=lo+CFG.fastestToleranceSegment?'<span class="tag">最快</span>':'')+CARET+'<div class="mut xs">'+esc(fmtDays(x.tr.days))+'</div></div><div class="sm">'+A.from+' <b>'+x.a+'</b> → '+A.to+' <b>'+x.b+'</b>'+nd(x.b)+(sp?'<div class="mut xs">'+sp+'</div>':'')+'</div><div class="sm"><b>'+hmTxt(x.d)+'</b></div></div>',
+   function(){return timeline(x.tr,[[fi,ti]],'車次 '+x.tr.no)})})}
+/* ===== 兩階段 ===== */
+function renderBPre(){var rev=B.from!=B.to&&dirOf(B.from,B.to)=='N',key=rev?'N':'S';if($('b-presets').getAttribute('data-k')==key)return;$('b-presets').setAttribute('data-k',key);
+ $('b-presets').innerHTML=BPRE.map(function(p){var q=rev?p.slice().reverse():p;return'<button type="button" data-bp="'+q.join('-')+'">'+q.join('→')+'</button>'}).join('');
+ $('b-presets').querySelectorAll('[data-bp]').forEach(function(b){b.addEventListener('click',function(){var p=b.getAttribute('data-bp').split('-');B.from=p[0];B.via=p[1];B.to=p[2];drawB()})})}
+function buildB(){stOpts($('b-from'));stOpts($('b-via'));stOpts($('b-to'));
+ ['from','via','to'].forEach(function(k){$('b-'+k).addEventListener('change',function(){B[k]=this.value;drawB()})});
+ $('b-swap').addEventListener('click',function(){var x=B.from;B.from=B.to;B.to=x;drawB()});
+ ['b-day','b-af','b-so'].forEach(function(id){$(id).addEventListener('change',drawB)});
+ $('b-min').addEventListener('change',function(){$('b-other').classList.toggle('hidden',this.value!='other');drawB()});$('b-oh').addEventListener('input',drawB)}
+function syncB(){renderBPre();press('[data-bp]','data-bp',B.from+'-'+B.via+'-'+B.to);$('b-from').value=B.from;$('b-via').value=B.via;$('b-to').value=B.to}
+function getLay(){var msg=$('b-min-msg'),v=$('b-min').value;msg.textContent='';if(v!='other')return +v;
+ var h=parseFloat($('b-oh').value),mx=CFG.route.otherMaxHours||12;if(isNaN(h)||h<0)h=0;if(h>mx)h=mx;
+ var t=Math.ceil(h*60-1e-9);msg.textContent='目前條件：停留 '+t+' 分鐘以上';return t}
+function drawB(){syncB();var L=$('b-l');L.innerHTML='';var lay=getLay();
+ if(B.from==B.via||B.via==B.to||B.from==B.to){$('b-c').textContent='起站、轉乘站、訖站需各不相同。';return}
+ var f=IDX[B.from],v=IDX[B.via],t=IDX[B.to],d1=dirOf(B.from,B.via),d2=dirOf(B.via,B.to);
+ var day=$('b-day').value,at=$('b-af').value?m($('b-af').value):0,c=[];
+ var second=TT.trains.filter(function(x){return x.dir==d2&&x.t[v]&&x.t[t]});
+ TT.trains.forEach(function(a){if(a.dir!=d1||!a.t[f]||!a.t[v])return;if(m(a.t[f])<at)return;var ad=day?(runsOn(a,day)?[day]:[]):daysOf(a);if(!ad.length)return;
+  var arr=m(a.t[v]),best=null;
+  if(lay==0&&a.dir==d2&&a.t[t])c.push({a:a,b:a,ds:ad,w:0,same:true,tot:m(a.t[t])-m(a.t[f])});
+  second.forEach(function(b){if(b.no==a.no)return;var w=m(b.t[v])-arr;if(w<lay)return;var ds=inter(ad,daysOf(b));if(!ds.length)return;if(!best||m(b.t[v])<m(best.b.t[v]))best={b:b,ds:ds,w:w}});
+  if(best)c.push({a:a,b:best.b,ds:best.ds,w:best.w,same:false,tot:m(best.b.t[t])-m(a.t[f])})});
+ if(!c.length){$('b-c').textContent='沒有符合條件的組合';L.innerHTML='<p class="mut sm">請調整日期、停留時間或出發時間。</p>';return}
+ var lo=Math.min.apply(null,c.map(function(x){return x.tot})),ns=c.filter(function(x){return x.same}).length;
+ c.sort($('b-so').value=='d'?function(p,q){return p.tot-q.tot||m(p.a.t[f])-m(q.a.t[f])}:function(p,q){return m(p.a.t[f])-m(q.a.t[f])||(q.same-p.same)||p.tot-q.tot});
+ $('b-c').textContent=B.from+'→'+B.via+'→'+B.to+'：共 '+c.length+' 組'+(ns?'（含不換車 '+ns+' 組）':'')+'；最短總耗時 '+hmTxt(lo);
+ c.forEach(function(x){var dl=x.ds.length==TT.dayOptions.length?'每日':fmtDays(x.ds);
+  var top='<div class="cardrow"><div><b>總耗時 '+hmTxt(x.tot)+'</b>'+(x.tot<=lo+CFG.fastestToleranceRoute?'<span class="tag">最快</span>':'')+(x.same?'<span class="tag">不換車</span>':'')+CARET+'</div><div class="mut xs">'+esc(dl)+'</div></div>',head;
+  if(x.same)head=top+'<div class="sm">● <b>'+esc(x.a.no)+'</b> '+B.from+' '+x.a.t[f]+' → '+B.via+' '+x.a.t[v]+nd(x.a.t[v])+' → '+B.to+' '+x.a.t[t]+nd(x.a.t[t])+'</div><div class="sm mut">　同車續行，'+B.via+'不下車</div>';
+  else head=top+'<div class="sm">① <b>'+esc(x.a.no)+'</b> '+B.from+' '+x.a.t[f]+nd(x.a.t[f])+' → '+B.via+' '+x.a.t[v]+nd(x.a.t[v])+'</div><div class="sm mut">　'+B.via+'停留 <b>'+x.w+'</b> 分鐘</div><div class="sm">② <b>'+esc(x.b.no)+'</b> '+B.via+' '+x.b.t[v]+nd(x.b.t[v])+' → '+B.to+' '+x.b.t[t]+nd(x.b.t[t])+'</div>';
+  makeCard(L,head,function(){if(x.same)return timeline(x.a,[[f,t]],'車次 '+x.a.no+'（不換車）');
+   return timeline(x.a,[[f,v]],'① 車次 '+x.a.no)+'<div class="tl-xfer">⇣ '+B.via+'停留 '+x.w+' 分鐘（'+x.a.t[v]+' 抵達 → '+x.b.t[v]+' 開車）</div>'+timeline(x.b,[[v,t]],'② 車次 '+x.b.no)})})}
+/* ===== 時刻表與更新狀態 ===== */
+function covers(x,d){if(x.end)return x.dayOptions.some(function(o){return o.key==d});return x.start<=d}
+function autoPick(list){var d=todayTW();
+ var sp=list.filter(function(x){return x.end&&covers(x,d)}).sort(function(a,b){return a.dayOptions.length-b.dayOptions.length});if(sp.length)return sp[0].id;
+ var rg=list.filter(function(x){return !x.end&&x.start<=d});if(rg.length)return rg[rg.length-1].id;
+ return list[0].id}
+function setTT(id){TT=DB.timetables.find(function(x){return x.id==id});fillDays($('a-day'));fillDays($('b-day'));
+ $('tt-info').textContent='適用期間：'+TT.start.replace(/-/g,'/')+(TT.end?' ～ '+TT.end.replace(/-/g,'/'):' 起')+'｜南下 '+TT.trains.filter(function(x){return x.dir=='S'}).length+' 班、北上 '+TT.trains.filter(function(x){return x.dir=='N'}).length+' 班';
+ A.dur=0;drawA();drawB()}
+function showStatus(st){var last=(st&&st.lastSuccess)||DB.generatedAt,w=$('upd-warn'),msgs=[];
+ $('upd-info').textContent=last?'時刻表資料最後更新：'+fmtTime(last)+'（台灣時間）':'時刻表資料最後更新：未知';
+ if(st&&st.ok===false)msgs.push('最近一次自動更新失敗（'+fmtTime(st.lastAttempt)+'），目前顯示的是先前的資料，可能不是最新。');
+ else if(last&&(Date.now()-new Date(last).getTime())>CFG.staleAfterHours*3600000)msgs.push('資料已超過 '+CFG.staleAfterHours+' 小時未更新，可能不是最新。');
+ if(msgs.length){w.textContent='⚠ '+msgs.join(' ')+' 搭乘前請以台灣高鐵官網為準。';w.classList.remove('hidden')}}
+function init(db,cfg,st){DB=db;CFG=cfg;ST=db.stations;ST.forEach(function(s,i){IDX[s]=i});
+ A={from:cfg.segment.default[0],to:cfg.segment.default[1],stops:[],dur:0};APRE=cfg.segment.presets;
+ B={from:cfg.route.default[0],via:cfg.route.default[1],to:cfg.route.default[2]};BPRE=cfg.route.presets;
+ $('b-min').innerHTML=cfg.route.layoverOptions.map(function(o){return'<option value="'+o.minutes+'">'+esc(o.label)+'</option>'}).join('')+'<option value="other">'+esc(cfg.route.otherLabel)+'</option>';
+ $('b-min').value=String(cfg.route.defaultLayover);$('b-oh').value=cfg.route.otherDefaultHours;$('a-af').value=$('b-af').value=cfg.defaultDepartAfter;
+ DB.timetables.sort(function(a,b){return a.start<b.start?-1:a.start>b.start?1:0});
+ $('tt').innerHTML=DB.timetables.map(function(x){return'<option value="'+esc(x.id)+'">'+esc(x.name)+'</option>'}).join('');
+ var def=(cfg.defaultTimetable&&cfg.defaultTimetable!='auto'&&DB.timetables.some(function(x){return x.id==cfg.defaultTimetable}))?cfg.defaultTimetable:autoPick(DB.timetables);
+ $('tt').value=def;$('tt').addEventListener('change',function(){setTT(this.value)});
+ document.querySelectorAll('[data-tab]').forEach(function(b){b.addEventListener('click',function(){var t=b.getAttribute('data-tab');press('[data-tab]','data-tab',t);$('tab-a').classList.toggle('hidden',t!='a');$('tab-b').classList.toggle('hidden',t!='b')})});
+ buildA();buildB();showStatus(st);setTT(def)}
+var DEFCFG={defaultTimetable:'auto',segment:{default:['台北','左營'],presets:[['台北','左營']]},route:{default:['台北','彰化','左營'],presets:[['台北','彰化','左營']],layoverOptions:[{minutes:0,label:'0 分鐘（含不換車）'},{minutes:20,label:'20 分鐘以上'}],defaultLayover:20,otherLabel:'其它（自行輸入小時）',otherDefaultHours:4,otherMaxHours:12},defaultDepartAfter:'05:00',fastestToleranceSegment:2,fastestToleranceRoute:5,staleAfterHours:30};
+function getJ(u){return fetch(u,{cache:'no-cache'}).then(function(r){if(!r.ok)throw new Error(u+' HTTP '+r.status);return r.json()})}
+function merge(a,b){var o={},k;for(k in a)o[k]=a[k];for(k in b)o[k]=(b[k]&&typeof b[k]=='object'&&!Array.isArray(b[k])&&a[k])?merge(a[k],b[k]):b[k];return o}
+Promise.all([getJ('timetables.json'),getJ('config.json').catch(function(){return{}}),getJ('status.json').catch(function(){return null})]).then(function(r){init(r[0],merge(DEFCFG,r[1]),r[2])}).catch(function(e){var el=$('load-err');el.classList.remove('hidden');el.textContent='無法載入資料（'+e.message+'）。請確認 timetables.json、config.json 與 index.html 放在同一資料夾，並透過網站網址開啟。'});
+})();
+</script></body></html>
