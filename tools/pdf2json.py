@@ -1,13 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-高鐵時刻表 PDF → timetables.json 手動轉換工具（自動更新請用 update.py）
-需求：pip install pdfplumber
-
-疏運/假期時刻表：
-  python pdf2json.py holiday 檔案.pdf --id 2027-cny-holiday --name "春節疏運放假日" \
-      --start 2027-02-04 --end 2027-02-10 [--dates 2027-02-02,2027-02-03,2027-02-11] --json ../hsr-site/timetables.json
-一般時刻表：
-  python pdf2json.py regular 檔案.pdf --id 2026-02-02-regular --name "一般時刻表" --start 2026-02-02 --json ../hsr-site/timetables.json
+高鐵時刻表 PDF 解析核心（update.py 會引用），也可單獨手動轉檔：
+  python pdf2json.py holiday 檔案.pdf --id ID --name 名稱 --start 2027-02-04 --end 2027-02-10 [--dates ...] --json ../hsr-site/timetables.json
+  python pdf2json.py regular 檔案.pdf --id ID --name 名稱 --start 2026-02-02 --json ../hsr-site/timetables.json
 """
 import pdfplumber, json, re, argparse, datetime as dt, os
 ST = ['南港','台北','板橋','桃園','新竹','苗栗','台中','彰化','雲林','嘉義','台南','左營']
