@@ -26,7 +26,10 @@ CACHE_PATH = os.path.join(BASE, 'data', 'pdf-cache.json')
 REPORT_PATH = os.path.join(BASE, 'data', 'report.md')
 TW = dt.timezone(dt.timedelta(hours=8))
 UA = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36'}
-SAMPLE_N = int(os.environ.get('AI_SAMPLE', '6'))
+SAMPLE_N = int(os.environ.get('AI_SAMPLE', '').strip() or '6')
+
+# 紀錄分類：parse＝解析相關（需檢查 pdf2json）、aicfg＝AI 設定問題、其他
+def note(notes, level, msg, kind=''): notes.append((level, msg, kind))
 
 def now_tw(): return dt.datetime.now(TW)
 def get(url, timeout=60):
@@ -75,7 +78,6 @@ def meta(title, pdf):
 def mins(t):
     h, m = map(int, t.split(':')); v = h * 60 + m; return v + 1440 if v < 240 else v
 def row_problem(t, d):
-    """回傳問題描述；None 表示正常。檢查行車方向上的時間遞增與合理車程"""
     if not t or len(t) != len(ST): return '欄位數錯誤'
     seq = [x for x in (t if d == 'S' else t[::-1]) if x]
     if len(seq) < 2: return '停靠站少於 2 站'
@@ -94,7 +96,6 @@ def structural(tt):
     for t in tt['trains']:
         if t['days'] and not set(t['days']) <= keys: raise ValueError(f'車次 {t["no"]} 行駛日不在適用期間內')
 def text_mismatch(pdf, trains):
-    """與 PDF 文字層交叉比對：每列時間個數是否一致（版面為橫式表格時才有效）"""
     cnt = {}
     with pdfplumber.open(io.BytesIO(pdf)) as p:
         for pg in p.pages:
@@ -102,7 +103,7 @@ def text_mismatch(pdf, trains):
                 m = re.match(r'^(\d{3,4})\s', line)
                 if m: cnt[m.group(1)] = len(re.findall(r'\b\d\d:\d\d\b', line))
     hit = [t for t in trains if t['no'] in cnt]
-    if len(hit) < 0.8 * len(trains): return set()          # 文字層不可靠（如直式小冊），略過
+    if len(hit) < 0.8 * len(trains): return set()
     return {t['no'] for t in hit if cnt[t['no']] != sum(x is not None for x in t['t'])}
 
 # ---------- 單一 PDF 處理 ----------
@@ -112,7 +113,7 @@ def process(title, pdf, h, notes):
         tt['trains'] = parse_holiday(io.BytesIO(pdf), md['year_of']) if md['kind'] == 'holiday' else parse_regular(io.BytesIO(pdf))
         structural(tt)
     except Exception as e:
-        notes.append(('info', f'「{title}」pdfplumber 解析失敗：{e}'))
+        note(notes, 'info', f'「{title}」pdfplumber 解析失敗：{e}', 'parse')
         return repair(title, pdf, md, notes)
     bad = {t['no']: p for t in tt['trains'] if (p := row_problem(t['t'], t['dir']))}
     mism = text_mismatch(pdf, tt['trains'])
@@ -131,29 +132,32 @@ def process(title, pdf, h, notes):
                     for no in want[i:i + 8]:
                         at, tr = got.get(no), byno[no]
                         if at is None: continue
-                        if at == tr['t']: unresolved.discard(no) if no in mism and no not in bad else None; continue
+                        if at == tr['t']:
+                            if no in mism and no not in bad: unresolved.discard(no)
+                            continue
                         if no in suspicious and row_problem(at, tr['dir']) is None:
                             tr['t'] = at; fixed.append(no); unresolved.discard(no)
                         elif no not in suspicious: disagree.append(no)
+        except ai.AIConfigError as e:
+            note(notes, 'warn', f'AI 驗算未執行（設定問題，與時刻表內容無關）：{e}', 'aicfg')
         except Exception as e:
-            notes.append(('warn', f'「{title}」AI 驗算未完成：{e}'))
+            note(notes, 'warn', f'「{title}」AI 驗算未完成：{e}', 'ai')
     else:
-        notes.append(('info', f'「{title}」未設定 Cloudflare Workers AI，略過 AI 驗算'))
+        note(notes, 'info', f'「{title}」未設定 Cloudflare Workers AI，略過 AI 驗算')
     if fixed:
         tt['aiFixed'] = sorted(fixed)
-        notes.append(('warn', f'「{title}」AI 自動修正車次：{"、".join(sorted(fixed))}（程式檢查發現異常，經 AI 讀圖修正）'))
+        note(notes, 'warn', f'「{title}」AI 自動修正車次：{"、".join(sorted(fixed))}（程式檢查發現異常，經 AI 讀圖修正）', 'parse')
     if disagree:
-        notes.append(('warn', f'「{title}」AI 抽樣讀值與解析結果不同（保留解析結果，請人工核對）：{"、".join(sorted(disagree))}'))
+        note(notes, 'warn', f'「{title}」AI 抽樣讀值與解析結果不同（保留解析結果，請人工核對）：{"、".join(sorted(disagree))}', 'ai')
     still_bad = {no: bad[no] for no in unresolved if no in bad}
     if still_bad:
-        notes.append(('info', f'「{title}」仍有無法修正的異常：' + '；'.join(f'{k} {v}' for k, v in sorted(still_bad.items()))))
+        note(notes, 'info', f'「{title}」仍有無法修正的異常：' + '；'.join(f'{k} {v}' for k, v in sorted(still_bad.items())), 'parse')
         return repair(title, pdf, md, notes)
     if unresolved:
-        notes.append(('warn', f'「{title}」與 PDF 文字層比對不一致、未能確認：{"、".join(sorted(unresolved))}'))
+        note(notes, 'warn', f'「{title}」與 PDF 文字層比對不一致、未能確認：{"、".join(sorted(unresolved))}', 'parse')
     return tt
 
 def repair(title, pdf, md, notes):
-    """pdfplumber 失敗時改由 AI 整表擷取"""
     if not ai.enabled(): raise ValueError(f'「{title}」解析失敗，且未設定 AI 無法自動修復')
     tt = dict(md['tt']); trains = []
     for img in ai.table_images(pdf):
@@ -169,7 +173,7 @@ def repair(title, pdf, md, notes):
     structural(tt)
     bad = [f'{t["no"]} {p}' for t in trains if (p := row_problem(t['t'], t['dir']))]
     if bad: raise ValueError(f'「{title}」AI 擷取結果仍有異常：' + '；'.join(bad[:10]))
-    notes.append(('warn', f'「{title}」pdfplumber 無法正確解析，已改用 AI 擷取全表（共 {len(trains)} 班），請盡快檢查解析程式'))
+    note(notes, 'warn', f'「{title}」pdfplumber 無法正確解析，已改用 AI 擷取全表（共 {len(trains)} 班），請盡快檢查解析程式', 'parse')
     return tt
 
 # ---------- 主流程 ----------
@@ -180,7 +184,13 @@ def write_report(level, notes, stamp, err=None):
     head = '❌ 更新失敗（未更新資料，網站保留舊資料）' if level == 'fail' else '⚠️ 已更新，但有需要人工確認的地方（soft-fail）'
     lines = [f'## {head}', '', f'- 執行時間：{stamp}（台灣時間）']
     if err: lines.append(f'- 失敗原因：{err}')
-    lines += ['', '### 紀錄'] + [f'- [{lv}] {msg}' for lv, msg in notes] + ['', '請檢查 `tools/pdf2json.py` 的解析邏輯是否需要配合新版面調整。']
+    lines += ['', '### 紀錄'] + [f'- [{lv}] {msg}' for lv, msg, _ in notes]
+    kinds = {k for lv, _, k in notes if lv != 'info' or k == 'parse'}
+    tips = []
+    if 'parse' in kinds: tips.append('請檢查 `tools/pdf2json.py` 的解析邏輯是否需要配合新版面調整。')
+    if 'aicfg' in kinds: tips.append('請檢查 GitHub Secrets 的 `CF_ACCOUNT_ID`、`CF_API_TOKEN`，可到 Actions 執行「測試 AI 連線」確認。')
+    if 'ai' in kinds: tips.append('AI 讀值可能有誤，請對照官網 PDF 核對列出的車次。')
+    if tips: lines += ['', '### 建議處理'] + [f'- {t}' for t in tips]
     os.makedirs(os.path.dirname(REPORT_PATH), exist_ok=True)
     open(REPORT_PATH, 'w', encoding='utf-8').write('\n'.join(lines))
 
@@ -196,9 +206,9 @@ def main():
         for title, url in links:
             pdf = get(url); h = hashlib.sha256(pdf).hexdigest(); c = cache.get(url)
             if c and c.get('sha256') == h and c.get('title') == title and c.get('id') in old_tts:
-                tt = old_tts[c['id']]; notes.append(('info', f'「{title}」PDF 未變動，沿用'))
+                tt = old_tts[c['id']]; note(notes, 'info', f'「{title}」PDF 未變動，沿用')
             else:
-                tt = process(title, pdf, h, notes); notes.append(('info', f'「{title}」已重新擷取'))
+                tt = process(title, pdf, h, notes); note(notes, 'info', f'「{title}」已重新擷取')
             new_cache[url] = {'title': title, 'sha256': h, 'id': tt['id']}
             if tt['end'] and tt['end'] < today: continue
             tts.append(tt)
@@ -209,7 +219,7 @@ def main():
         changed = tts != old_db.get('timetables')
         if changed: save(TT_PATH, {'version': 1, 'stations': ST, 'generatedAt': stamp, 'timetables': tts}, compact=True)
         save(CACHE_PATH, new_cache)
-        level = 'warn' if any(lv == 'warn' for lv, _ in notes) else 'ok'
+        level = 'warn' if any(lv == 'warn' for lv, _, _ in notes) else 'ok'
         status = {'ok': True, 'level': level, 'lastAttempt': stamp, 'lastSuccess': stamp,
                   'dataChangedAt': stamp if changed else status.get('dataChangedAt') or old_db.get('generatedAt') or stamp,
                   'message': '', 'timetables': [t['name'] for t in tts]}
@@ -218,7 +228,7 @@ def main():
         traceback.print_exc()
         status.update({'ok': False, 'level': 'fail', 'lastAttempt': stamp, 'message': str(e)[:300]})
         write_report('fail', notes, stamp, str(e))
-    for lv, msg in notes: print(f'[{lv}] {msg}')
+    for lv, msg, _ in notes: print(f'[{lv}] {msg}')
     print('結果：', status['level'], status.get('message', ''))
     save(ST_PATH, status)
 
