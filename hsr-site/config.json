@@ -1,0 +1,25 @@
+{
+  "defaultTimetable": "auto",
+  "segment": {
+    "default": ["台北", "左營"],
+    "presets": [["台北","左營"], ["台北","台中"], ["台北","彰化"], ["台中","左營"], ["彰化","左營"]]
+  },
+  "route": {
+    "default": ["台北", "彰化", "左營"],
+    "presets": [["台北","彰化","左營"], ["台北","台中","左營"]],
+    "layoverOptions": [
+      {"minutes": 0,  "label": "0 分鐘（含不換車）"},
+      {"minutes": 20, "label": "20 分鐘以上"},
+      {"minutes": 30, "label": "30 分鐘以上"},
+      {"minutes": 60, "label": "60 分鐘以上"}
+    ],
+    "defaultLayover": 20,
+    "otherLabel": "其它（自行輸入小時）",
+    "otherDefaultHours": 4,
+    "otherMaxHours": 12
+  },
+  "defaultDepartAfter": "05:00",
+  "fastestToleranceSegment": 2,
+  "fastestToleranceRoute": 5,
+  "staleAfterHours": 30
+}
