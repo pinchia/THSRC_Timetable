@@ -5,12 +5,12 @@
 1. 抓取官網頁面 → 下載所有時刻表 PDF → 比對 SHA-256，未變動的 PDF 沿用既有資料
 2. 變動的 PDF：pdfplumber 解析 → 程式檢查（結構、時間遞增、與 PDF 文字層交叉比對）
 3. 有設定 Cloudflare Workers AI 時：
-   - 抽樣 + 可疑車次交給視覺模型讀圖驗算
+   - 抽樣 + 可疑車次交給視覺模型讀圖驗算；AI 與解析不同時，單獨重讀一次確認
    - 程式檢查認為有問題、且 AI 讀值通過檢查 → 採用 AI 讀值（自動修正，soft-fail）
-   - 只有 AI 意見不同、程式檢查無異常 → 保留解析結果，但列為警告（soft-fail）
+   - 程式檢查無異常、但 AI 兩次讀值一致且與解析不同 → 保留解析結果，列為警告（soft-fail）
+   - AI 兩次讀值不一致 → 視為 AI 誤讀，只記錄不警告
    - pdfplumber 完全解析失敗 → 改由 AI 整表擷取，通過檢查才採用（soft-fail）
-4. 結果分三級：ok／warn（soft-fail，資料已更新但需要人看）／fail（不更新，保留舊資料）
-   warn、fail 會寫出 data/report.md，由 workflow 開 GitHub Issue 寄信通知
+4. 結果分三級：ok／warn（soft-fail）／fail（不更新，保留舊資料）；warn、fail 寫出 data/report.md 由 workflow 開 Issue
 """
 import io, json, os, re, sys, html, hashlib, random, datetime as dt, urllib.request, traceback
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -27,10 +27,9 @@ REPORT_PATH = os.path.join(BASE, 'data', 'report.md')
 TW = dt.timezone(dt.timedelta(hours=8))
 UA = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36'}
 SAMPLE_N = int(os.environ.get('AI_SAMPLE', '').strip() or '6')
+BATCH = 6
 
-# 紀錄分類：parse＝解析相關（需檢查 pdf2json）、aicfg＝AI 設定問題、其他
 def note(notes, level, msg, kind=''): notes.append((level, msg, kind))
-
 def now_tw(): return dt.datetime.now(TW)
 def get(url, timeout=60):
     with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout) as r: return r.read()
@@ -52,7 +51,6 @@ def find_links(page_html):
         seen.add(url); out.append((title, url))
     return out
 
-# ---------- 中繼資料（適用期間）----------
 def to_date(s):
     y, m, d = map(int, s.strip().split('/')); return dt.date(y, m, d)
 def meta(title, pdf):
@@ -74,7 +72,6 @@ def meta(title, pdf):
             'tt': {'id': f'regular-{start}', 'name': title, 'start': start, 'end': None,
                    'dayOptions': [{'key': k, 'label': '星期' + l} for k, l in zip(WK, '一二三四五六日')]}}
 
-# ---------- 程式檢查 ----------
 def mins(t):
     h, m = map(int, t.split(':')); v = h * 60 + m; return v + 1440 if v < 240 else v
 def row_problem(t, d):
@@ -106,7 +103,55 @@ def text_mismatch(pdf, trains):
     if len(hit) < 0.8 * len(trains): return set()
     return {t['no'] for t in hit if cnt[t['no']] != sum(x is not None for x in t['t'])}
 
-# ---------- 單一 PDF 處理 ----------
+def diff_txt(a, b):
+    """列出兩組時間不同的車站：站名 解析值→AI值"""
+    return '、'.join(f'{ST[i]} {a[i] or "—"}→{b[i] or "—"}' for i in range(len(ST)) if a[i] != b[i])
+
+def ai_verify(title, pdf, h, tt, bad, mism, notes):
+    """回傳 (fixed, unresolved)；過程中寫入 notes"""
+    suspicious = set(bad) | mism; unresolved = set(suspicious)
+    byno = {t['no']: t for t in tt['trains']}
+    imgs = ai.table_images(pdf)
+    normal = sorted(no for no in byno if no not in suspicious)
+    sample = set(random.Random(h).sample(normal, min(SAMPLE_N, len(normal))))
+    targets = suspicious | sample
+    first, errors = {}, []
+    for img in imgs:
+        want = sorted(targets & img['nos'])
+        for i in range(0, len(want), BATCH):
+            try: first.update({k: v for k, v in ai.read_rows(img, set(want[i:i + BATCH])).items() if v})
+            except ai.AIConfigError: raise
+            except Exception as e: errors.append(str(e)[:120])
+    # 與解析不同者，單獨重讀一次確認
+    differ = [no for no, at in first.items() if at != byno[no]['t']]
+    second = {}
+    for no in differ:
+        img = next((x for x in imgs if no in x['nos']), None)
+        try: second[no] = ai.read_rows(img, {no}).get(no)
+        except ai.AIConfigError: raise
+        except Exception as e: errors.append(str(e)[:120])
+    fixed, confirmed, noise = [], [], []
+    for no, at in first.items():
+        tr = byno[no]
+        if at == tr['t']:
+            if no in mism and no not in bad: unresolved.discard(no)
+            continue
+        again = second.get(no)
+        if again == tr['t']: noise.append(no); continue                      # 重讀後與解析一致 → AI 誤讀
+        if again != at: noise.append(no); continue                           # AI 兩次不一致 → 不採信
+        if no in suspicious and row_problem(at, tr['dir']) is None:
+            notes_detail = diff_txt(tr['t'], at)
+            tr['t'] = at; fixed.append(f'{no}（{notes_detail}）'); unresolved.discard(no)
+        elif no not in suspicious:
+            confirmed.append(f'{no}（{diff_txt(tr["t"], at)}）')
+    checked = len(first)
+    note(notes, 'info', f'「{title}」AI 驗算 {checked} 班（抽樣 {len(sample & set(first))}、可疑 {len(suspicious & set(first))}），AI 呼叫累計 {ai.calls} 次')
+    if noise: note(notes, 'info', f'「{title}」AI 讀值前後不一致或重讀後與解析相符，視為 AI 誤讀：{"、".join(sorted(noise))}')
+    if errors: note(notes, 'info', f'「{title}」部分 AI 回覆無法解析（已略過）：{len(errors)} 次，例如：{errors[0]}')
+    if confirmed: note(notes, 'warn', f'「{title}」AI 兩次讀值一致但與解析結果不同（保留解析結果，請對照官網 PDF 核對；格式：站名 解析值→AI值）：' + '；'.join(confirmed), 'ai')
+    if suspicious and not first: note(notes, 'warn', f'「{title}」有可疑車次但 AI 未能讀取：{"、".join(sorted(suspicious))}', 'parse')
+    return fixed, unresolved
+
 def process(title, pdf, h, notes):
     md = meta(title, pdf); tt = dict(md['tt'])
     try:
@@ -117,38 +162,16 @@ def process(title, pdf, h, notes):
         return repair(title, pdf, md, notes)
     bad = {t['no']: p for t in tt['trains'] if (p := row_problem(t['t'], t['dir']))}
     mism = text_mismatch(pdf, tt['trains'])
-    suspicious = set(bad) | mism
-    fixed, disagree, unresolved = [], [], set(suspicious)
+    fixed, unresolved = [], set(bad) | mism
     if ai.enabled():
-        try:
-            imgs = ai.table_images(pdf)
-            normal = sorted(t['no'] for t in tt['trains'] if t['no'] not in suspicious)
-            sample = set(random.Random(h).sample(normal, min(SAMPLE_N, len(normal))))
-            targets = suspicious | sample; byno = {t['no']: t for t in tt['trains']}
-            for img in imgs:
-                want = sorted(targets & img['nos'])
-                for i in range(0, len(want), 8):
-                    got = ai.read_rows(img, set(want[i:i + 8]))
-                    for no in want[i:i + 8]:
-                        at, tr = got.get(no), byno[no]
-                        if at is None: continue
-                        if at == tr['t']:
-                            if no in mism and no not in bad: unresolved.discard(no)
-                            continue
-                        if no in suspicious and row_problem(at, tr['dir']) is None:
-                            tr['t'] = at; fixed.append(no); unresolved.discard(no)
-                        elif no not in suspicious: disagree.append(no)
-        except ai.AIConfigError as e:
-            note(notes, 'warn', f'AI 驗算未執行（設定問題，與時刻表內容無關）：{e}', 'aicfg')
-        except Exception as e:
-            note(notes, 'warn', f'「{title}」AI 驗算未完成：{e}', 'ai')
+        try: fixed, unresolved = ai_verify(title, pdf, h, tt, bad, mism, notes)
+        except ai.AIConfigError as e: note(notes, 'warn', f'AI 驗算未執行（設定問題，與時刻表內容無關）：{e}', 'aicfg')
+        except Exception as e: note(notes, 'warn', f'「{title}」AI 驗算未完成：{e}', 'ai')
     else:
         note(notes, 'info', f'「{title}」未設定 Cloudflare Workers AI，略過 AI 驗算')
     if fixed:
-        tt['aiFixed'] = sorted(fixed)
-        note(notes, 'warn', f'「{title}」AI 自動修正車次：{"、".join(sorted(fixed))}（程式檢查發現異常，經 AI 讀圖修正）', 'parse')
-    if disagree:
-        note(notes, 'warn', f'「{title}」AI 抽樣讀值與解析結果不同（保留解析結果，請人工核對）：{"、".join(sorted(disagree))}', 'ai')
+        tt['aiFixed'] = sorted(f.split('（')[0] for f in fixed)
+        note(notes, 'warn', f'「{title}」AI 自動修正（程式檢查發現異常，經 AI 兩次讀圖一致後修正）：' + '；'.join(fixed), 'parse')
     still_bad = {no: bad[no] for no in unresolved if no in bad}
     if still_bad:
         note(notes, 'info', f'「{title}」仍有無法修正的異常：' + '；'.join(f'{k} {v}' for k, v in sorted(still_bad.items())), 'parse')
@@ -176,7 +199,6 @@ def repair(title, pdf, md, notes):
     note(notes, 'warn', f'「{title}」pdfplumber 無法正確解析，已改用 AI 擷取全表（共 {len(trains)} 班），請盡快檢查解析程式', 'parse')
     return tt
 
-# ---------- 主流程 ----------
 def write_report(level, notes, stamp, err=None):
     if level == 'ok':
         if os.path.exists(REPORT_PATH): os.remove(REPORT_PATH)
@@ -189,7 +211,7 @@ def write_report(level, notes, stamp, err=None):
     tips = []
     if 'parse' in kinds: tips.append('請檢查 `tools/pdf2json.py` 的解析邏輯是否需要配合新版面調整。')
     if 'aicfg' in kinds: tips.append('請檢查 GitHub Secrets 的 `CF_ACCOUNT_ID`、`CF_API_TOKEN`，可到 Actions 執行「測試 AI 連線」確認。')
-    if 'ai' in kinds: tips.append('AI 讀值可能有誤，請對照官網 PDF 核對列出的車次。')
+    if 'ai' in kinds: tips.append('AI 讀值可能有誤，請對照官網 PDF 核對列出的車次與車站；若確認解析正確，可直接關閉此 Issue。')
     if tips: lines += ['', '### 建議處理'] + [f'- {t}' for t in tips]
     os.makedirs(os.path.dirname(REPORT_PATH), exist_ok=True)
     open(REPORT_PATH, 'w', encoding='utf-8').write('\n'.join(lines))
