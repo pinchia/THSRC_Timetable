@@ -5,7 +5,7 @@
 1. 抓取官網頁面 → 下載所有時刻表 PDF → 比對 SHA-256，未變動的 PDF 沿用既有資料
 2. 變動的 PDF：pdfplumber 解析 → 程式檢查（結構、時間遞增、與 PDF 文字層交叉比對）
 3. 有設定 Cloudflare Workers AI 時：
-   - 抽樣 + 可疑車次交給視覺模型讀圖驗算；AI 與解析不同時，單獨重讀一次確認
+   - 抽樣 + 可疑車次交給視覺模型讀圖驗算；AI 與解析不同時，單獨重讀一次確認；第一輪讀不到的車次也單獨重讀一次
    - 程式檢查認為有問題、且 AI 讀值通過檢查 → 採用 AI 讀值（自動修正，soft-fail）
    - 程式檢查無異常、但 AI 兩次讀值一致且與解析不同 → 保留解析結果，列為警告（soft-fail）
    - AI 兩次讀值不一致 → 視為 AI 誤讀，只記錄不警告
@@ -119,20 +119,33 @@ def ai_verify(title, pdf, h, tt, bad, mism, notes):
     sample = set(random.Random(h).sample(normal, min(SAMPLE_N, len(normal))))
     targets = suspicious | sample
     def usable(v): return bool(v) and sum(1 for x in v if x) >= 2      # 少於 2 個時間 = AI 沒找到該列
-    first, errors, missing = {}, [], set()
+    def img_of(no): return next((x for x in imgs if no in x['nos']), None)
+    first, errors, why = {}, [], {}
     for img in imgs:
         want = sorted(targets & img['nos'])
         for i in range(0, len(want), BATCH):
-            try: first.update({k: v for k, v in ai.read_rows(img, set(want[i:i + BATCH])).items() if usable(v)})
+            batch = set(want[i:i + BATCH])
+            try:
+                first.update({k: v for k, v in ai.read_rows(img, batch).items() if usable(v)})
+                why.update(getattr(ai, 'last_issues', {}))
             except ai.AIConfigError: raise
-            except Exception as e: errors.append(str(e)[:120])
+            except Exception as e:
+                errors.append(str(e)[:120]); why.update({n: f'整批回覆無法解析：{str(e)[:60]}' for n in batch})
+    # 第一輪讀不到的車次：單獨重讀一次
+    recovered = []
+    for no in sorted(targets - set(first)):
+        try:
+            v = ai.read_rows(img_of(no), {no}).get(no)
+            if usable(v): first[no] = v; recovered.append(no); why.pop(no, None)
+            else: why[no] = getattr(ai, 'last_issues', {}).get(no) or why.get(no) or '原因不明'
+        except ai.AIConfigError: raise
+        except Exception as e: why[no] = f'回覆無法解析：{str(e)[:60]}'
     missing = targets - set(first)
     differ = [no for no, at in first.items() if at != byno[no]['t']]
     second = {}
     for no in differ:
-        img = next((x for x in imgs if no in x['nos']), None)
         try:
-            v = ai.read_rows(img, {no}).get(no)
+            v = ai.read_rows(img_of(no), {no}).get(no)
             if usable(v): second[no] = v
         except ai.AIConfigError: raise
         except Exception as e: errors.append(str(e)[:120])
@@ -152,7 +165,8 @@ def ai_verify(title, pdf, h, tt, bad, mism, notes):
             consistent.append((no, diff_txt(tr['t'], at), row_problem(at, tr['dir']) is None))
     checked_sample = len(sample & set(first))
     note(notes, 'info', f'「{title}」AI 驗算 {len(first)} 班（抽樣 {checked_sample}、可疑 {len(suspicious & set(first))}），AI 呼叫累計 {ai.calls} 次')
-    if missing: note(notes, 'info', f'「{title}」AI 未能在圖上讀到（略過）：{"、".join(sorted(missing))}')
+    if recovered: note(notes, 'info', f'「{title}」第一輪未讀到、單獨重讀後讀到：{"、".join(recovered)}')
+    if missing: note(notes, 'info', f'「{title}」AI 重讀後仍未能讀到（略過）：' + '；'.join(f'{no}（{why.get(no, "原因不明")}）' for no in sorted(missing)))
     if noise: note(notes, 'info', f'「{title}」AI 讀值前後不一致或重讀後與解析相符，視為 AI 誤讀：{"、".join(sorted(noise))}')
     if errors: note(notes, 'info', f'「{title}」部分 AI 回覆無法解析（已略過）：{len(errors)} 次，例如：{errors[0]}')
     if consistent:
