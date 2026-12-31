@@ -1,8 +1,8 @@
 {
  "ok": true,
- "level": "warn",
- "lastAttempt": "2026-12-31T15:35:13+08:00",
- "lastSuccess": "2026-12-31T15:35:13+08:00",
+ "level": "ok",
+ "lastAttempt": "2026-12-31T15:39:42+08:00",
+ "lastSuccess": "2026-12-31T15:39:42+08:00",
  "dataChangedAt": "2026-12-31T14:08:45+08:00",
  "message": "",
  "timetables": [
