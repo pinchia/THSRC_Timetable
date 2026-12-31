@@ -37,7 +37,7 @@ button:disabled{opacity:.4;cursor:not-allowed}button[aria-pressed=true]{backgrou
 .tl-xfer{font-size:13px;color:var(--ac);margin:4px 0;font-weight:600}
 </style></head><body><div class="wrap">
 <h1>高鐵班次查詢</h1>
-<div class="panel"><label class="sm">時刻表<select id="tt"></select></label><p id="tt-info" class="mut xs" style="margin:6px 0 0"></p><p id="upd-info" class="mut xs" style="margin:2px 0 0"></p><div id="upd-warn" class="warn hidden" role="status"></div></div>
+<div class="panel"><label class="sm">時刻表<select id="tt"></select></label><p id="tt-info" class="mut xs" style="margin:6px 0 0"></p><p id="upd-info" class="mut xs" style="margin:2px 0 0"></p><div id="tt-ai" class="warn hidden" role="status"></div><div id="upd-warn" class="warn hidden" role="status"></div></div>
 <p id="load-err" class="err sm hidden"></p>
 <div class="row tabs" role="tablist"><button type="button" data-tab="a" aria-pressed="true">單區段查詢</button><button type="button" data-tab="b" aria-pressed="false">兩階段停留轉乘組合</button></div>
 
@@ -85,6 +85,7 @@ function runsOn(t,day){return !day||!t.days||t.days.indexOf(day)>=0}
 function daysOf(t){return t.days||TT.dayOptions.map(function(o){return o.key})}
 function inter(a,b){return a.filter(function(x){return b.indexOf(x)>=0})}
 function fillDays(sel){var v=sel.value;sel.innerHTML='<option value="">全部日期</option>'+TT.dayOptions.map(function(o){return'<option value="'+o.key+'">'+esc(o.label)+'</option>'}).join('');if([].some.call(sel.options,function(o){return o.value==v}))sel.value=v}
+function aiTag(no){return TT.aiFixed&&TT.aiFixed.indexOf(no)>=0?'<span class="tag">AI 修正</span>':''}
 function timeline(tr,ranges,title){
  var order=ST.map(function(_,i){return i});if(tr.dir=='N')order.reverse();
  var h='<div class="tl-title">'+esc(title)+'</div><div class="tl">';
@@ -131,7 +132,7 @@ function drawA(){syncA();var L=$('a-l');L.innerHTML='';
  $('a-c').textContent=A.from+'→'+A.to+(A.stops.length?'（指定停靠：'+A.stops.join('、')+'）':'')+'：共 '+f.length+' 班'+(cand.length?'；最短 '+lo+' 分':'');
  if(!f.length){L.innerHTML='<p class="mut sm">沒有符合條件的班次，請放寬條件。</p>';return}
  f.forEach(function(x){var sp=stops.map(function(k){return ST[k]+' '+x.tr.t[k]}).join('｜');
-  makeCard(L,'<div class="cardrow"><div><b>'+esc(x.tr.no)+'</b>'+(x.d<=lo+CFG.fastestToleranceSegment?'<span class="tag">最快</span>':'')+CARET+'<div class="mut xs">'+esc(fmtDays(x.tr.days))+'</div></div><div class="sm">'+A.from+' <b>'+x.a+'</b> → '+A.to+' <b>'+x.b+'</b>'+nd(x.b)+(sp?'<div class="mut xs">'+sp+'</div>':'')+'</div><div class="sm"><b>'+hmTxt(x.d)+'</b></div></div>',
+  makeCard(L,'<div class="cardrow"><div><b>'+esc(x.tr.no)+'</b>'+(x.d<=lo+CFG.fastestToleranceSegment?'<span class="tag">最快</span>':'')+aiTag(x.tr.no)+CARET+'<div class="mut xs">'+esc(fmtDays(x.tr.days))+'</div></div><div class="sm">'+A.from+' <b>'+x.a+'</b> → '+A.to+' <b>'+x.b+'</b>'+nd(x.b)+(sp?'<div class="mut xs">'+sp+'</div>':'')+'</div><div class="sm"><b>'+hmTxt(x.d)+'</b></div></div>',
    function(){return timeline(x.tr,[[fi,ti]],'車次 '+x.tr.no)})})}
 function renderBPre(){var rev=B.from!=B.to&&dirOf(B.from,B.to)=='N',key=rev?'N':'S';if($('b-presets').getAttribute('data-k')==key)return;$('b-presets').setAttribute('data-k',key);
  $('b-presets').innerHTML=BPRE.map(function(p){var q=rev?p.slice().reverse():p;return'<button type="button" data-bp="'+q.join('-')+'">'+q.join('→')+'</button>'}).join('');
@@ -161,8 +162,8 @@ function drawB(){syncB();var L=$('b-l');L.innerHTML='';var lay=getLay();
  $('b-c').textContent=B.from+'→'+B.via+'→'+B.to+'：共 '+c.length+' 組'+(ns?'（含不換車 '+ns+' 組）':'')+'；最短總耗時 '+hmTxt(lo);
  c.forEach(function(x){var dl=x.ds.length==TT.dayOptions.length?'每日':fmtDays(x.ds);
   var top='<div class="cardrow"><div><b>總耗時 '+hmTxt(x.tot)+'</b>'+(x.tot<=lo+CFG.fastestToleranceRoute?'<span class="tag">最快</span>':'')+(x.same?'<span class="tag">不換車</span>':'')+CARET+'</div><div class="mut xs">'+esc(dl)+'</div></div>',head;
-  if(x.same)head=top+'<div class="sm">● <b>'+esc(x.a.no)+'</b> '+B.from+' '+x.a.t[f]+' → '+B.via+' '+x.a.t[v]+nd(x.a.t[v])+' → '+B.to+' '+x.a.t[t]+nd(x.a.t[t])+'</div><div class="sm mut">　同車續行，'+B.via+'不下車</div>';
-  else head=top+'<div class="sm">① <b>'+esc(x.a.no)+'</b> '+B.from+' '+x.a.t[f]+nd(x.a.t[f])+' → '+B.via+' '+x.a.t[v]+nd(x.a.t[v])+'</div><div class="sm mut">　'+B.via+'停留 <b>'+x.w+'</b> 分鐘</div><div class="sm">② <b>'+esc(x.b.no)+'</b> '+B.via+' '+x.b.t[v]+nd(x.b.t[v])+' → '+B.to+' '+x.b.t[t]+nd(x.b.t[t])+'</div>';
+  if(x.same)head=top+'<div class="sm">● <b>'+esc(x.a.no)+'</b>'+aiTag(x.a.no)+' '+B.from+' '+x.a.t[f]+' → '+B.via+' '+x.a.t[v]+nd(x.a.t[v])+' → '+B.to+' '+x.a.t[t]+nd(x.a.t[t])+'</div><div class="sm mut">　同車續行，'+B.via+'不下車</div>';
+  else head=top+'<div class="sm">① <b>'+esc(x.a.no)+'</b>'+aiTag(x.a.no)+' '+B.from+' '+x.a.t[f]+nd(x.a.t[f])+' → '+B.via+' '+x.a.t[v]+nd(x.a.t[v])+'</div><div class="sm mut">　'+B.via+'停留 <b>'+x.w+'</b> 分鐘</div><div class="sm">② <b>'+esc(x.b.no)+'</b>'+aiTag(x.b.no)+' '+B.via+' '+x.b.t[v]+nd(x.b.t[v])+' → '+B.to+' '+x.b.t[t]+nd(x.b.t[t])+'</div>';
   makeCard(L,head,function(){if(x.same)return timeline(x.a,[[f,t]],'車次 '+x.a.no+'（不換車）');
    return timeline(x.a,[[f,v]],'① 車次 '+x.a.no)+'<div class="tl-xfer">⇣ '+B.via+'停留 '+x.w+' 分鐘（'+x.a.t[v]+' 抵達 → '+x.b.t[v]+' 開車）</div>'+timeline(x.b,[[v,t]],'② 車次 '+x.b.no)})})}
 function covers(x,d){if(x.end)return x.dayOptions.some(function(o){return o.key==d});return x.start<=d}
@@ -172,6 +173,10 @@ function autoPick(list){var d=todayTW();
  return list[0].id}
 function setTT(id){TT=DB.timetables.find(function(x){return x.id==id});fillDays($('a-day'));fillDays($('b-day'));
  $('tt-info').textContent='適用期間：'+TT.start.replace(/-/g,'/')+(TT.end?' ～ '+TT.end.replace(/-/g,'/'):' 起')+'｜南下 '+TT.trains.filter(function(x){return x.dir=='S'}).length+' 班、北上 '+TT.trains.filter(function(x){return x.dir=='N'}).length+' 班';
+ var ai=$('tt-ai'),msg='';
+ if(TT.source=='ai')msg='ⓘ 此時刻表因官方 PDF 版面變動，由 AI 輔助擷取，可能有誤，搭乘前請以台灣高鐵官網為準。';
+ else if(TT.aiFixed&&TT.aiFixed.length)msg='ⓘ 此時刻表有 '+TT.aiFixed.length+' 個車次經 AI 輔助修正（標示「AI 修正」），搭乘前請以台灣高鐵官網為準。';
+ ai.textContent=msg;ai.classList.toggle('hidden',!msg);
  A.dur=0;drawA();drawB()}
 function showStatus(st){var chk=st&&st.lastSuccess,chg=(st&&st.dataChangedAt)||DB.generatedAt,w=$('upd-warn'),msgs=[];
  $('upd-info').textContent=(chk?'最後確認：'+fmtTime(chk):'最後確認：未知')+(chg?'｜時刻表內容更新：'+fmtTime(chg):'')+'（台灣時間）';
