@@ -28,7 +28,12 @@ jobs:
         env:
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
-        run: ../.venv/bin/python tools/update.py
+          CF_AI_MODEL: ${{ vars.CF_AI_MODEL }}
+          AI_MAX_CALLS: ${{ vars.AI_MAX_CALLS }}
+          AI_SAMPLE: ${{ vars.AI_SAMPLE }}
+        run: |
+          echo "AI 設定：model=${CF_AI_MODEL:-<未設定>} max_calls=${AI_MAX_CALLS:-<未設定>} sample=${AI_SAMPLE:-<未設定>}"
+          ../.venv/bin/python tools/update.py
       - name: 提交變更（觸發 Cloudflare Pages 自動部署）
         working-directory: repo
         run: |
