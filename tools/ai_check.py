@@ -44,28 +44,69 @@ def _post(path, body, timeout=180):
             raise AIConfigError(f'Cloudflare 驗證失敗（HTTP {e.code}）：請確認 CF_API_TOKEN 有效、具 Workers AI 權限，且與 CF_ACCOUNT_ID 屬於同一帳號。回應：{detail}')
         raise RuntimeError(f'Cloudflare AI 呼叫失敗（HTTP {e.code}）：{detail}')
 
+THINK_OFF = {'chat_template_kwargs': {'enable_thinking': False}}   # Gemma / Qwen 等思考模型：關閉思考模式
+_think_ok = True                                                       # 若端點不接受此參數，會自動改為不送
+
+def text_of(res):
+    """從 Workers AI 回應取出文字；同時支援 OpenAI 格式（choices）與原生格式（response）。
+    回傳 (文字或 None, finish_reason)"""
+    r = res.get('result', res) if isinstance(res, dict) else res
+    if isinstance(r, str): return r, None
+    if not isinstance(r, dict): return None, None
+    v = r.get('response')
+    if isinstance(v, str) and v.strip(): return v, None
+    if isinstance(v, (dict, list)): return json.dumps(v, ensure_ascii=False), None
+    ch = r.get('choices') or []
+    if not ch: return None, None
+    msg = ch[0].get('message') or {}
+    c = msg.get('content')
+    if isinstance(c, list): c = ''.join(p.get('text', '') for p in c if isinstance(p, dict))
+    if isinstance(c, str) and c.strip(): return c, ch[0].get('finish_reason')
+    # 有些思考模型把答案留在 reasoning 欄位；若其中含 JSON 也可使用
+    for k in ('reasoning_content', 'reasoning'):
+        rc = msg.get(k)
+        if isinstance(rc, str) and re.search(r'[{\[]', rc): return rc, ch[0].get('finish_reason')
+    return None, ch[0].get('finish_reason')
+
+def _complete(messages, max_tokens, temperature=0, timeout=180):
+    """送出 chat/completions；處理思考模式與回覆被截斷的情況。回傳文字。"""
+    global _think_ok
+    body = {'model': MODEL, 'temperature': temperature, 'max_tokens': max_tokens, 'messages': messages}
+    if _think_ok: body.update(THINK_OFF)
+    try: res = _post('/ai/v1/chat/completions', body, timeout)
+    except RuntimeError as e:
+        if _think_ok and 'HTTP 400' in str(e):                 # 端點不接受關閉思考參數 → 改為不送再試
+            _think_ok = False; body.pop('chat_template_kwargs', None)
+            res = _post('/ai/v1/chat/completions', body, timeout)
+        else: raise
+    text, reason = text_of(res)
+    if text is None and reason == 'length' and max_tokens < 16000:  # 思考用盡額度 → 加大額度重試一次
+        body['max_tokens'] = min(max_tokens * 4, 16000)
+        res = _post('/ai/v1/chat/completions', body, timeout)
+        text, reason = text_of(res)
+    if text is None:
+        raise ValueError(f'AI 回應沒有文字內容（finish_reason={reason}）：{json.dumps(res, ensure_ascii=False)[:300]}')
+    return text
+
 def chat(prompt, png, max_tokens=4000):
     """呼叫視覺模型；回傳文字。測試時可替換此函式。"""
     global calls
     if calls >= MAX_CALLS: raise RuntimeError('已達本次 AI 呼叫上限')
     calls += 1
-    body = {'model': MODEL, 'temperature': 0, 'max_tokens': max_tokens, 'messages': [{'role': 'user', 'content': [
+    return _complete([{'role': 'user', 'content': [
         {'type': 'text', 'text': prompt},
-        {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,' + base64.b64encode(png).decode()}}]}]}
-    res = _post('/ai/v1/chat/completions', body)
-    return res['choices'][0]['message']['content']
+        {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,' + base64.b64encode(png).decode()}}]}],
+        max_tokens)
 
 def ping():
-    res = _post('/ai/v1/chat/completions', {'model': MODEL, 'max_tokens': 20,
-                'messages': [{'role': 'user', 'content': '請只回覆 OK'}]}, timeout=60)
-    return res['choices'][0]['message']['content']
+    return _complete([{'role': 'user', 'content': '請只回覆 OK'}], 200, timeout=60)
 
 # ---------- 回覆解析（容錯）----------
 def parse_json(text):
     """從模型回覆中取出 JSON，並修正常見格式錯誤（程式碼框、尾逗號、單引號、未加引號的時間、None 等）"""
     s = re.sub(r'```(?:json)?', '', text)
     m = re.search(r'(\{.*\}|\[.*\])', s, re.S)
-    if not m: raise ValueError('AI 回覆中找不到 JSON')
+    if not m: raise ValueError(f'AI 回覆中找不到 JSON：{text[:120]}')
     s = m.group(1)
     try: return json.loads(s)
     except json.JSONDecodeError: pass
