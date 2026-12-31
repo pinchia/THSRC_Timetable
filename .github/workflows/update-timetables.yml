@@ -2,9 +2,10 @@ name: 更新高鐵時刻表
 on:
   schedule:
     - cron: '0 22 * * *'   # UTC 22:00 = 台灣時間 06:00（GitHub 排程可能延遲）
-  workflow_dispatch:        # 可在 Actions 頁面手動執行
+  workflow_dispatch:
 permissions:
   contents: write
+  issues: write
 concurrency:
   group: update-timetables
   cancel-in-progress: false
@@ -12,7 +13,7 @@ jobs:
   update:
     runs-on: ubuntu-latest
     steps:
-      - name: 取得最新程式碼（直接 clone 預設分支，不依賴觸發時的 commit）
+      - name: 取得最新程式碼（直接 clone 預設分支）
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -22,18 +23,31 @@ jobs:
         run: |
           python3 -m venv .venv
           .venv/bin/pip install --quiet pdfplumber
-      - name: 抓取並轉換時刻表
-        run: ../.venv/bin/python tools/update.py
+      - name: 抓取、解析、驗算時刻表
         working-directory: repo
+        env:
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+        run: ../.venv/bin/python tools/update.py
       - name: 提交變更（觸發 Cloudflare Pages 自動部署）
         working-directory: repo
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add hsr-site/timetables.json hsr-site/status.json data/pdf-cache.json
+          git add -A hsr-site/timetables.json hsr-site/status.json data/
           if git diff --cached --quiet; then echo "沒有變更"; exit 0; fi
           git commit -m "自動更新時刻表 $(TZ=Asia/Taipei date '+%Y-%m-%d %H:%M')"
           git push origin HEAD
-      - name: 更新失敗時讓工作顯示失敗（GitHub 會寄通知信）
+      - name: soft-fail 或失敗時開 Issue（GitHub 會寄信通知）
         working-directory: repo
-        run: python3 -c "import json,sys; s=json.load(open('hsr-site/status.json',encoding='utf-8')); print(s.get('message','')); sys.exit(0 if s.get('ok') else 1)"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ ! -f data/report.md ]; then echo "一切正常"; exit 0; fi
+          LEVEL=$(python3 -c "import json;print(json.load(open('hsr-site/status.json',encoding='utf-8')).get('level',''))")
+          if [ "$LEVEL" = "fail" ]; then TITLE="❌ 時刻表更新失敗"; else TITLE="⚠️ 時刻表已更新但需人工確認"; fi
+          { echo "@${{ github.repository_owner }}"; echo; cat data/report.md; echo; echo "執行紀錄：${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"; } > /tmp/body.md
+          gh issue create --repo "${{ github.repository }}" --title "$TITLE $(TZ=Asia/Taipei date '+%Y-%m-%d')" --body-file /tmp/body.md
+      - name: 失敗時讓工作顯示失敗
+        working-directory: repo
+        run: python3 -c "import json,sys; s=json.load(open('hsr-site/status.json',encoding='utf-8')); sys.exit(0 if s.get('ok') else 1)"
